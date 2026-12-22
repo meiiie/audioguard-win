@@ -1,5 +1,6 @@
 /target/
 /apo/dsp_ffi/target/
+/vst/target/
 /assets/
 /dist/
 /runs/

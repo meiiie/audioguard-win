@@ -34,3 +34,10 @@ jobs:
       - name: Verify Rust formatting, lints, architecture, and unit tests
         shell: pwsh
         run: ./tools/verify.ps1
+      - name: Verify standalone VST2 plugin crate
+        shell: pwsh
+        working-directory: vst
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --all-targets --locked

@@ -38,6 +38,7 @@ ALLOWED_EXTERNAL_PREFIXES = (
     "https://raw.githubusercontent.com/",
     "https://rustup.rs/",
     "https://vb-audio.com/",
+    "https://sourceforge.net/",
     "https://huggingface.co/",
     "https://creativecommons.org/",
     "https://commons.wikimedia.org/",

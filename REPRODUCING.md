@@ -97,5 +97,6 @@ The compact evidence files referenced in [results/bai18_summary.csv](results/bai
 - **F8 dictation timing (`p95 = 247.96 ms`, `max = 255.24 ms`)** measures 80 repeated 5-second public VIVOS clips from 48 kHz mono PCM to prepared UTF-16 `SendInput` events (`injected = false`). It does not measure OS event delivery after key release inside third-party apps.
 - **CPU-only check (`0/60` GPU engine rows)** samples Windows GPU engine counters by PID during the 30-minute live denoising run. It does not guarantee zero shared-memory usage across all drivers or DirectML builds.
 - **Windows sAPO prototype (`apo/`)** is a COM benchmark harness containing AEC, WOLA, and TSE only (unity noise-suppression gain, no DFN3-LL). See [apo/README.md](apo/README.md).
+- **Standalone VST2 plugin (`vst/`)** compiles `audioguard_vst.dll` (zero-allocation AVX2+FMA DFN3-LL + HarmonicShield) for Equalizer APO (physical mic without VB-CABLE) and OBS Studio. Build and verify with `powershell -ExecutionPolicy Bypass -File vst/build_vst.ps1 -RunBench`; see [vst/README.md](vst/README.md).
 
 [Model licenses](THIRD_PARTY_NOTICES.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Back to AudioGuard-Win](README.md)

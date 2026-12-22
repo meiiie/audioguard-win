@@ -1,0 +1,47 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [switch]$RunBench,
+    [int]$Hops = 3000
+)
+$ErrorActionPreference = 'Stop'
+$root = Resolve-Path "$PSScriptRoot/.."
+$vstDir = Join-Path $root 'vst'
+$outDir = Join-Path $root 'dist/vst'
+
+Push-Location $vstDir
+try {
+    cargo fmt --all -- --check
+    if ($LASTEXITCODE -ne 0) { throw "vst cargo fmt failed" }
+    cargo clippy --all-targets -- -D warnings
+    if ($LASTEXITCODE -ne 0) { throw "vst cargo clippy failed" }
+    cargo test --release --all-targets
+    if ($LASTEXITCODE -ne 0) { throw "vst cargo test failed" }
+    cargo build --release
+    if ($LASTEXITCODE -ne 0) { throw "vst cargo build --release failed" }
+
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/audioguard_vst.dll') -Destination (Join-Path $outDir 'audioguard_vst.dll') -Force
+    Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/vst_bench.exe') -Destination (Join-Path $outDir 'vst_bench.exe') -Force
+
+    $llSrc = Join-Path $root 'assets/ll'
+    if (Test-Path (Join-Path $llSrc 'enc.onnx')) {
+        $llDst = Join-Path $outDir 'll'
+        New-Item -ItemType Directory -Force -Path $llDst | Out-Null
+        foreach ($f in 'enc.onnx','erb_dec.onnx','df_dec.onnx') {
+            Copy-Item -LiteralPath (Join-Path $llSrc $f) -Destination (Join-Path $llDst $f) -Force
+        }
+        Write-Host "Staged dist/vst/audioguard_vst.dll + dist/vst/ll/{enc,erb_dec,df_dec}.onnx"
+    } else {
+        Write-Warning "assets/ll/*.onnx not found yet. Run tools/setup.ps1 first, then re-run vst/build_vst.ps1."
+    }
+
+    if ($RunBench) {
+        foreach ($preset in 0, 1, 2) {
+            & (Join-Path $outDir 'vst_bench.exe') (Join-Path $outDir 'audioguard_vst.dll') $Hops $preset
+            if ($LASTEXITCODE -ne 0) { throw "vst_bench failed on preset $preset" }
+        }
+    }
+} finally {
+    Pop-Location
+}
