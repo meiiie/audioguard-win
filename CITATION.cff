@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use AudioGuard-Win or its benchmarks, please cite this software and record the exact commit you ran."
+title: "AudioGuard-Win"
+type: software
+version: "0.1.0"
+license: Apache-2.0
+repository-code: "https://github.com/meiiie/audioguard-win"
+abstract: "Real-time CPU microphone noise suppression (DeepFilterNet3-LL) and offline Vietnamese dictation (Zipformer-Vi) for Windows x64 in Rust, keeping live microphone audio in RAM."
+authors:
+  - family-names: Nguyen
+    given-names: Manh Hung
+  - family-names: Pham
+    given-names: Thi Minh Hong
+  - family-names: Nghiem
+    given-names: Thi My Linh
+keywords:
+  - audio denoising
+  - speech enhancement
+  - speech recognition
+  - real-time audio
+  - wasapi
+  - windows
+  - rust

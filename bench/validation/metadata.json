@@ -1,0 +1,325 @@
+{
+  "binary_sha256": {
+    "cpu": "3097ccb516269a728c5f8d05be6040b487f9b6a30f84c6b1cf453b6724a97fee",
+    "fleurs": "eefd37b9f5d6deb69251f907194ce82e7c0138bb4660b0a54b81664f6ef5c3b8",
+    "gate": "0a7ea704dd53f91591351f9cf0cba9f07aab5c169e317e09d02ae0000e00a2c5",
+    "steady": "4b553ae47d0fe3000d1d609860d01fe3c6f958609113799737894ae4ef8fa1ed",
+    "turns": "6ca79c1836644f418123f1df6203a4823935569dfd1c8b635601ebab3306d2f0"
+  },
+  "cable": {
+    "cumulative_pull_loss": [
+      82,
+      787,
+      1515,
+      2229,
+      2232,
+      null
+    ],
+    "driver": "3.5.2.0",
+    "initial": 7168,
+    "max_samples": 7168,
+    "panel": "3.3.2.0",
+    "rate": 48000,
+    "restored": 7168,
+    "sequence": [
+      "7168-before",
+      "1536",
+      "768",
+      "384",
+      "7168-after",
+      "7168-repeat"
+    ],
+    "source": "Manual readings from signed VB control panel, not an API. Last probe after closing panel. Temporary only. No reboot, no default changes. No mic trial on reduced settings after probe failed."
+  },
+  "commands": {
+    "endurance": "tools/device-series.ps1 -Stage endurance",
+    "fleurs": "fleurs --workers 4",
+    "gate": "fleurs --gate-audit --workers 4",
+    "local": "tools/followup.ps1 -Stage local",
+    "paired": "tools/device-series.ps1 -Stage paired",
+    "sweep": "cable-probe --fast",
+    "tokens": "tools/followup.ps1 -Stage tokens",
+    "turns": "tools/turn-study.ps1"
+  },
+  "day": "2026-12-12",
+  "input_sha256": {
+    "Cargo.lock": "a26bb1cda8652fd480798db11163d121b04156790e38786a1fc88601e64bf3a1",
+    "assets/VIVOSDEV13_069-5s.wav": "af019f4f1a8fe02bbd74aefe8141f3baa1afbdcd0cb86f7fe221e6e728486605",
+    "assets/VIVOSDEV16_079-5s.wav": "a4047f5d79755b46286eafa9d44f6d7d489e1c70c61412120730365f429e6253",
+    "assets/VIVOSDEV16_267-5s.wav": "04514b561e851888c0325c3688d196ab6ede7d0bb56fcc72fb559aa8cbf7915a",
+    "assets/VIVOSDEV17_189-5s.wav": "9f33c35f6293b5a30484bb25b70a4c8df2d72e8d334a801563cb466b403a716a",
+    "assets/dfn3/config.ini": "415eb925d44990d938fb739f514aa3662c1ec0ea836cff044fa1291b82cb4290",
+    "assets/dfn3/df_dec.onnx": "23114ce3b0f6464b763ee62f7bb8aab6b2a129a21eabd5bcfe59413db05f278a",
+    "assets/dfn3/enc.onnx": "7c5399d3da8a50ebef1c1a0ae421b33376aa5e45d0e92df16da7e83c9c131916",
+    "assets/dfn3/erb_dec.onnx": "ab669a1d10afe20911728b33053a452071042317a90581092b325da7b2f9d895",
+    "assets/fleurs-vi-test.parquet": "65325be18bef84bb97b5bad1145958ae752919bb0b6696e7cfa8409ef5c46c77",
+    "assets/fleurs-vi.json": "d74951d3a62b702bbd7e83162a7af6264e8cea95f607bfed6eb2d41e7a648e22",
+    "assets/keychron.wav": "85947c590e3831cf835609c11ceddce64dd5acd34eda08d24714c0bcc054ae4d",
+    "assets/ll/config.ini": "582f4ff77fc42b20e623d09937d0fec1727e1750780627d8156b17684f7595ce",
+    "assets/ll/df_dec.onnx": "fd5d9e15cbbd66f8ffe995bba8300ff720cb20da9f5b6a962500a6fc38ca226c",
+    "assets/ll/enc.onnx": "c881c5aa9b43c1c1842a323cea1a4ece78cb23f98b856aa3fc743118a93c1ffb",
+    "assets/ll/erb_dec.onnx": "b43b7d841cf3df9069fa35063f1b0e42b165e94e4198cbfbf1b0d45c9d9f8e31",
+    "assets/stt/silero_vad.onnx": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+    "assets/stt/tiny-decoder.int8.onnx": "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925",
+    "assets/stt/tiny-decoder.onnx": "e144c07dc6b55cece24392811f2d934b97013811f5e677d1315d341a0a74a25d",
+    "assets/stt/tiny-encoder.int8.onnx": "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434",
+    "assets/stt/tiny-encoder.onnx": "42c1d4cbf889632ba21ab6f0d4064c80209755f265ce5cd630db4a6793e7089c",
+    "assets/stt/tiny-tokens.txt": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+    "assets/vi/decoder.onnx": "cf2aa385b82c9d5d40cd29c3188af52d0249b3b78f0d4b7eb84ad502d50c7e7f",
+    "assets/vi/encoder.int8.onnx": "8ef5286dd427eb108055c2ddc1982aa31e544706072d5ea228729292dacade68",
+    "assets/vi/joiner.int8.onnx": "7311d2e17b810ecea515d79c71cc4668af8759256a06fa01d27047772320c821",
+    "assets/vi/tokens.txt": "ca8171f8bbd516c050b627582f2125c8f5f1f6ed967ab41b0fa9aae2cf61b492",
+    "assets/vivos.json": "03c99711881016331bbddf15c1ffb45ecc83bae7f6d48ecf21fe47485a7a3274",
+    "bench/cable-sweep.md": "8ffa5e591832717c5c7864d95d879adade7c69f41cff4d6790e09a5aa7569f46",
+    "bench/device-protocol.md": "b35daecacecefcb5900a90192ea86f9567e4272337d640a6aece09378c020063",
+    "bench/direct-protocol.md": "dd04b9ccede3365c4b49183188fbacaea8afc0f604ccc591a911d4598f3d2c25",
+    "bench/gate-protocol.md": "3130e2c1e59216063697ac50c1d20c5e13a5fd8e56a775e5dbfa01d6fec64d9a",
+    "bench/path-audit.md": "615668e8e6dfd159e8ebcb8fabb93552053a0afc3524f232754ac33e472263c5",
+    "bench/vi-consensus.md": "7fc07f6098d0cec4b5537b1e934bc120e799cd3c2334891fcbd50327c206af7c",
+    "tools/models.json": "b2aed9990d93bc2f9e3995b4173cd02591db261deac594b9234c4df33bd790bf"
+  },
+  "limit_events": {
+    "cpu": [
+      {
+        "id": "VIVOSDEV13_069-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV13_069-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_079-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_079-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_267-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_267-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV17_189-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV17_189-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_079-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV16_079-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV16_267-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV16_267-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV17_189-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV17_189-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV13_069-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV13_069-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 1
+      }
+    ],
+    "directml": [
+      {
+        "id": "VIVOSDEV13_069-5s",
+        "limited": true,
+        "rate": 6,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV13_069-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_079-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_079-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_267-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_267-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV17_189-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV17_189-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 0
+      },
+      {
+        "id": "VIVOSDEV16_079-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV16_079-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV16_267-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV16_267-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV17_189-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV17_189-5s",
+        "limited": false,
+        "rate": 6,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV13_069-5s",
+        "limited": false,
+        "rate": 12,
+        "round": 1
+      },
+      {
+        "id": "VIVOSDEV13_069-5s",
+        "limited": true,
+        "rate": 6,
+        "round": 1
+      }
+    ]
+  },
+  "load": "The 1800 s CPU denoising process overlapped public ASR, DirectML tests, builds, snapshots and passive taps. The four FLEURS workers started during the DirectML turns. Timing comparisons are descriptive, with uncontrolled background load. Local meter sessions ran after all live, token and FLEURS measurements, with the end of a Rust build at the first seconds of the raw control. Gate intervention ran separately after meter sessions.",
+  "platform": {
+    "cpu": "Intel Core i7-11800H",
+    "devices": "devices.json",
+    "driver": "VBCABLE_Driver_Pack46.zip",
+    "driver_archive_sha256": "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90",
+    "gpus": [
+      "Intel UHD",
+      "NVIDIA GeForce RTX 3050 Ti Laptop GPU 4096 MiB"
+    ],
+    "memory_gib_installed": 16,
+    "os": "Windows 11 x64 build 26300"
+  },
+  "privacy": "No live microphone audio, private hypotheses or system paths. Four public VIVOS references and resulting public ASR outputs. Per-prompt FLEURS integer codes, error counts and selection only. No directed typing.",
+  "source": {
+    "direct_protocol": "3e8940d2574b5604bfedba04d03c15100b3a6ba0",
+    "fleurs": "c2e65dcb279a961b365761d89ec1d9ec91efd022",
+    "followup": "466bd65eeb048a8e656e687dbbc6af56ed308d7a",
+    "gate": "3bfca537b0c8707395d8d2ab432f20e38a6ae240",
+    "gate_protocol": "574dabf9bb1fdf4bd674081441427f4567620f8c",
+    "path_audit": "752e9dcd871b7b0c3c624fa9cba3b7e9d6901d2b",
+    "scoring": "fe9a516d12065a7a1564b9e4ace62fa6391e16f9",
+    "steady": "1a89867d5703940ba42a48003db077e1b78059e7",
+    "sweep_protocol": "08a39d1f616675fdc89678c1712052fa309faf14",
+    "turns": "b8e087201a61e116b860eb166509ef274138c5d6"
+  },
+  "timezone": "Asia/Ho_Chi_Minh (+07:00)",
+  "tools": {
+    "compiler": "VS 2022",
+    "cpu_ort": "1.28.2",
+    "directml": "1.15.0",
+    "dml_ort_file": "1.14.20230224.5.c57cf37",
+    "dml_sherpa_git": "4d40f91e0ddedf4bc7937aee5a2ca5862785a745",
+    "numpy": "2.2.6",
+    "pyarrow": "22.0.0",
+    "python": "3.10.9 (tags/v3.10.9:1dd9be6, Dec  6 2022, 20:01:21) [MSC v.1934 64 bit (AMD64)]",
+    "rapidfuzz": "3.14.3",
+    "rustc": "1.97.1 stable x86_64-pc-windows-msvc",
+    "scipy": "1.15.3",
+    "sherpa_onnx": "2.0.4"
+  },
+  "warnings": {
+    "cpu": 0,
+    "directml": 20,
+    "zipformer-vi": 0
+  }
+}

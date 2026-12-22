@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "audioguard-apo-dsp"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+audio-core = { path = "../../core" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

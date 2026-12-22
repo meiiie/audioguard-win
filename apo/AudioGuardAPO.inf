@@ -1,0 +1,54 @@
+; ============================================================================
+; AudioGuard-Win Capture Mode-Effect (MFX) Windows sAPO Reference INF
+; ============================================================================
+; NOTE: Production OS-wide installation on Windows 11 x64 requires:
+;   1. Administrator elevation (pnputil /add-driver)
+;   2. EV Code Signing + Microsoft Hardware Dev Center WHQL Attestation
+;      (or explicit Developer Test-Signing mode on a lab machine).
+; This repository NEVER alters host registry keys or signing policies.
+; ============================================================================
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = AudioProcessingObject
+ClassGuid   = {5989fce8-9cd0-467d-8a6a-5419e31529d4}
+Provider    = %ProviderName%
+DriverVer   = 12/13/2026,1.0.0.0
+CatalogFile = AudioGuardAPO.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,
+
+[SourceDisksFiles]
+AudioGuardAPO.dll = 1
+
+[AudioGuardAPO.CopyFiles]
+AudioGuardAPO.dll
+
+[AudioGuardAPO.AddReg]
+; Register COM InprocServer32 for CLSID_AudioGuardAPO
+HKCR,CLSID\%CLSID_AudioGuardAPO%,,,"%FriendlyName%"
+HKCR,CLSID\%CLSID_AudioGuardAPO%\InprocServer32,,,"%13%\AudioGuardAPO.dll"
+HKCR,CLSID\%CLSID_AudioGuardAPO%\InprocServer32,"ThreadingModel",,"Both"
+
+; Register Windows Audio Engine sAPO metadata (Capture MFX, 1-2 inputs for HW Loopback AEC)
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"FriendlyName",,"%FriendlyName%"
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"Copyright",,"AudioGuard-Win Research Prototype (MIT)"
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"MajorVersion",0x00010001,1
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"MinorVersion",0x00010001,0
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"Flags",0x00010001,0x0000000F
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"MinInputConnections",0x00010001,1
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"MaxInputConnections",0x00010001,2
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"MinOutputConnections",0x00010001,1
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"MaxOutputConnections",0x00010001,1
+HKLM,SOFTWARE\Microsoft\Windows\CurrentVersion\Audio\AudioEngine\AudioProcessingObjects\%CLSID_AudioGuardAPO%,"MaxInstanceCount",0x00010001,8
+
+[Strings]
+ProviderName        = "AudioGuard-Win"
+DiskName            = "AudioGuard-Win Capture APO Distribution"
+FriendlyName        = "AudioGuard-Win Zero-VRAM Capture APO (MFX)"
+CLSID_AudioGuardAPO = "{7E4A29C1-5F14-4C9B-8D72-A91B603F4E18}"

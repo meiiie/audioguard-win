@@ -1,0 +1,30 @@
+AudioGuard-Win
+The Wiii Lab
+
+Copyright 2026 Manh Hung Nguyen, Thi Minh Hong Pham, Thi My Linh Nghiem.
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+The Apache-2.0 license applies to the original AudioGuard-Win source code and
+documentation in this repository. Third-party runtime libraries, pre-trained
+model weights, and evaluation datasets remain under their own licenses.
+
+No model weights, DLLs, or audio recordings are distributed in this repository.
+Running tools/setup.ps1 downloads the following models from their upstream
+releases and verifies their SHA-256 digests against tools/models.json:
+
+- DeepFilterNet3 / DeepFilterNet3-LL (Hendrik Schroeter et al.):
+  MIT or Apache-2.0. See docs/licenses/DeepFilterNet-MIT.txt.
+- Sherpa-ONNX v2.0.4 and ONNX Runtime:
+  Apache-2.0 and MIT. See docs/licenses/sherpa-onnx.txt.
+- Silero VAD: MIT.
+- Whisper Tiny (OpenAI / sherpa-onnx export): MIT.
+- hynt/Zipformer-30M-RNNT-6000h (Vietnamese F8 dictation model):
+  CC-BY-NC-ND-4.0 (non-commercial, no derivatives, attribution required).
+  See THIRD_PARTY_NOTICES.md before redistributing or using F8 Vietnamese
+  dictation commercially.
+
+Evaluation dataset credits (used for offline scoring only; not distributed):
+- Microsoft DNS Challenge 2020 synthetic test set (no_reverb).
+- VIVOS Vietnamese Speech Corpus (AILAB-VNUHCM, CC-BY-NC-SA-4.0).
+- Google FLEURS Vietnamese benchmark (CC-BY-4.0).
+- Keychron V1 Ultra typing recording by C40115 on Wikimedia Commons (CC-BY-4.0).

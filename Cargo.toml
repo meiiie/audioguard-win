@@ -1,0 +1,49 @@
+[workspace]
+members = ["core"]
+resolver = "3"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[package]
+name = "audioguard"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/meiiie/audioguard-win"
+description = "Real-time CPU microphone denoising and offline Vietnamese dictation on Windows x64"
+
+[lints]
+workspace = true
+
+[dependencies]
+audio-core = { path = "core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+df = { package = "deep_filter", version = "=0.2.5" }
+hound = "3.5"
+rtrb = "0.4"
+rustfft = "=6.4.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
+tract-onnx = { version = "=0.23.11", default-features = false }
+tract-pulse = "=0.23.11"
+wasapi = "=0.28.0"
+windows-sys = { version = "0.61", features = [
+  "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi",
+  "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Performance",
+  "Win32_System_LibraryLoader", "Win32_System_Com"
+] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"

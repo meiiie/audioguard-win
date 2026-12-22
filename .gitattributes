@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.json text eol=lf
+bench/results/** -text whitespace=trailing-space,space-before-tab,cr-at-eol
+bench/validation/** -text whitespace=trailing-space,space-before-tab,cr-at-eol

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="332" viewBox="0 0 900 332" role="img">
+<title>Measured Windows audio latency against the 25 ms target</title>
+<desc>DFN3-LL has a 20.0 ms algorithmic floor. VB-CABLE alone measures 64.3 ms (fast) and 104.1 ms (default). End-to-end live mic to virtual mic measures 93.9 to 111.4 ms across three probes during a 30-minute run.</desc>
+<rect width="900" height="332" rx="16" fill="#f6f8fa"/>
+<g font-family="Arial, Helvetica, sans-serif">
+<text x="30" y="34" font-size="19" font-weight="700" fill="#122f44">Where the 25 ms latency budget is spent</text>
+<text x="870" y="34" font-size="15" text-anchor="end" fill="#496174">Windows 11 · i7-11800H · 48 kHz</text>
+<rect x="286.0" y="72" width="97.5" height="186" rx="5" fill="#e0f1ee"/>
+<rect x="383.5" y="72" width="370.5" height="186" rx="5" fill="#f7eddf"/>
+<path d="M286.0 72 V258" fill="none" stroke="#c8d5dc" stroke-dasharray="3 5"/>
+<path d="M481.0 72 V258" fill="none" stroke="#c8d5dc" stroke-dasharray="3 5"/>
+<path d="M578.5 72 V258" fill="none" stroke="#c8d5dc" stroke-dasharray="3 5"/>
+<path d="M676.0 72 V258" fill="none" stroke="#c8d5dc" stroke-dasharray="3 5"/>
+<path d="M754.0 72 V258" fill="none" stroke="#c8d5dc" stroke-dasharray="3 5"/>
+<path d="M383.5 66 V264" fill="none" stroke="#20394d" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="383.5" y="58" font-size="14" font-weight="700" text-anchor="middle" fill="#20394d">25 ms target</text>
+<text x="30" y="96" font-size="15" font-weight="600" fill="#122f44">DFN3-LL algorithmic floor</text>
+<text x="30" y="112" font-size="12" fill="#496174">10 ms frame + 10 ms OLA (excl. compute)</text>
+<rect x="286.0" y="86" width="78.0" height="16" rx="4" fill="#007064"/>
+<text x="870" y="99" font-size="15" font-weight="700" text-anchor="end" fill="#005e54">20.0 ms</text>
+<text x="30" y="142" font-size="15" font-weight="600" fill="#122f44">VB-CABLE probe (fast)</text>
+<text x="30" y="158" font-size="12" fill="#496174">no mic, no model · 11 windows</text>
+<rect x="286.0" y="132" width="250.9" height="16" rx="4" fill="#a44909"/>
+<text x="870" y="145" font-size="15" font-weight="700" text-anchor="end" fill="#8e4005">64.3 ms</text>
+<text x="30" y="188" font-size="15" font-weight="600" fill="#122f44">VB-CABLE probe (default)</text>
+<text x="30" y="204" font-size="12" fill="#496174">no mic, no model · 11 windows</text>
+<rect x="286.0" y="178" width="406.0" height="16" rx="4" fill="#a44909"/>
+<text x="870" y="191" font-size="15" font-weight="700" text-anchor="end" fill="#8e4005">104.1 ms</text>
+<text x="30" y="234" font-size="15" font-weight="600" fill="#122f44">Live mic to virtual mic</text>
+<text x="30" y="250" font-size="12" fill="#496174">30-min steady · 3 probes × 17 windows</text>
+<rect x="286.0" y="227" width="366.4" height="10" rx="3" fill="#d99b6c"/>
+<rect x="652.4" y="224" width="68.2" height="16" rx="4" fill="#a44909"/>
+<circle cx="652.4" cy="232" r="5.5" fill="#8e4005" stroke="white" stroke-width="1.8"/>
+<circle cx="709.7" cy="232" r="5.5" fill="#8e4005" stroke="white" stroke-width="1.8"/>
+<circle cx="720.6" cy="232" r="5.5" fill="#8e4005" stroke="white" stroke-width="1.8"/>
+<text x="870" y="237" font-size="15" font-weight="700" text-anchor="end" fill="#8e4005">93.9–111.4 ms</text>
+<text x="286.0" y="280" font-size="14" text-anchor="middle" fill="#40596a">0</text>
+<text x="383.5" y="280" font-size="14" text-anchor="middle" fill="#40596a">25</text>
+<text x="481.0" y="280" font-size="14" text-anchor="middle" fill="#40596a">50</text>
+<text x="578.5" y="280" font-size="14" text-anchor="middle" fill="#40596a">75</text>
+<text x="676.0" y="280" font-size="14" text-anchor="middle" fill="#40596a">100</text>
+<text x="754.0" y="280" font-size="14" text-anchor="middle" fill="#40596a">120 ms</text>
+<text x="30" y="312" font-size="13.5" fill="#40596a">Even without a microphone or denoiser, VB-CABLE alone exceeds 25 ms on this host (bench/results/probe-*.json).</text>
+</g></svg>

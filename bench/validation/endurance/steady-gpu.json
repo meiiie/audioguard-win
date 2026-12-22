@@ -1,0 +1,542 @@
+[
+  {
+    "seconds": 5.07,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 35.065,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 65.118,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 95.112,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 125.154,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 155.045,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 185.156,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 215.043,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 245.079,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 275.087,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 305.071,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 335.074,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 365.132,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 395.166,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 425.048,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 455.102,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 485.153,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 515.146,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 545.04,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 575.037,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 605.094,
+    "pid": 15496,
+    "rows": 35,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 635.077,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 665.129,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 695.049,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 725.084,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 755.075,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 785.058,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 815.109,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 845.02,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 875.062,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 905.062,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 935.113,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 965.074,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 995.072,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1025.043,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1055.066,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1085.091,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1115.117,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1145.102,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1175.102,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1205.165,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1235.161,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1265.17,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1295.104,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1325.058,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1355.06,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1385.059,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1415.061,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1445.071,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1475.041,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1505.04,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1535.15,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1565.133,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1595.04,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1625.06,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1655.107,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1685.124,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1715.159,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1745.146,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  },
+  {
+    "seconds": 1780.48,
+    "pid": 15496,
+    "rows": 34,
+    "adapters": 0,
+    "gpu_modules": [
+      "dxgi.dll"
+    ]
+  }
+]

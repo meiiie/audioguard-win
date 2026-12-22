@@ -1,0 +1,14 @@
+criterion,metric,value,unit,target,status,evidence_file
+cpu_only_denoising,gpu_engine_rows_in_30min,0/60,samples,0 GPU rows,pass,bench/validation/endurance/steady-gpu.json
+stability_30min,render_underruns,0,count,0 underruns,pass,bench/validation/endurance/steady.json
+stability_30min,capture_discontinuities,0,count,0 discontinuities,pass,bench/validation/endurance/steady.json
+stability_30min,peak_working_set,81.14,MiB,stable RAM,pass,bench/validation/endurance/steady.json
+f8_dictation_processing,zipformer_vi_5s_p95,247.96,ms,< 600 ms,pass_processing_only,bench/validation/turns/zipformer-vi.json
+f8_dictation_processing,zipformer_vi_5s_max,255.24,ms,< 600 ms,pass_processing_only,bench/validation/turns/zipformer-vi.json
+vietnamese_asr_accuracy,vivos_test_wer_760utts,4.61,pct,reference,reference,bench/results/vivos-zipformer-vi.score.json
+denoising_quality,dns2020_ll_mean_delta_sisdr,7.79,dB,reference,reference,bench/results/dns-ll.score.json
+end_to_end_latency,steady_30min_probe0_p50,93.94,ms,< 25 ms,not_met,bench/validation/endurance/steady-delay-0.json
+end_to_end_latency,steady_30min_probe1_p50,111.43,ms,< 25 ms,not_met,bench/validation/endurance/steady-delay-1.json
+end_to_end_latency,steady_30min_probe2_p50,108.63,ms,< 25 ms,not_met,bench/validation/endurance/steady-delay-2.json
+cable_floor_fast,cable_probe_fast_p50,64.34,ms,diagnostic,diagnostic,bench/results/probe-fast.json
+cable_floor_default,cable_probe_regular_p50,104.11,ms,diagnostic,diagnostic,bench/results/probe-regular.json

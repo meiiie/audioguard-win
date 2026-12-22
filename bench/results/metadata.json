@@ -1,0 +1,123 @@
+{
+  "project": "AudioGuard-Win 18",
+  "day": "2026-12-12",
+  "timezone": "Asia/Ho_Chi_Minh (+07:00)",
+  "platform": {
+    "os": "Windows 11 x64 build 26300",
+    "cpu": "Intel Core i7-11800H",
+    "memory_gib_installed": 16,
+    "gpus": [
+      "Intel UHD",
+      "NVIDIA GeForce RTX 3050 Ti Laptop GPU 4096 MiB"
+    ],
+    "devices": "devices.json",
+    "driver": "VBCABLE_Driver_Pack46.zip",
+    "driver_archive_sha256": "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90"
+  },
+  "tools": {
+    "rustc": "1.97.1 stable x86_64-pc-windows-msvc",
+    "compiler": "VS 2022",
+    "python": "3.10.9 (tags/v3.10.9:1dd9be6, Dec  6 2022, 20:01:21) [MSC v.1934 64 bit (AMD64)]",
+    "pyarrow": "22.0.0",
+    "sherpa_onnx": "2.0.4",
+    "dml_sherpa_git": "4d40f91e0ddedf4bc7937aee5a2ca5862785a745",
+    "cpu_ort": "1.28.2",
+    "dml_ort_file": "1.14.20230224.5.c57cf37",
+    "directml": "1.15.0"
+  },
+  "sha256": {
+    "bench/dns.sha256": "a9947007a3927b545fc69950192d6740251092f29dcbbc281b589452654d0ea9",
+    "tools/models.json": "a3bcdd3831c4ff208ace1f5ac9283fa634c462e0f50f9919725ade2ff8d19caa",
+    "Cargo.lock": "5e1af83df4cd0e4f7b6d9954b88881dd96cbec499390d95f8b40eec286cf7f03",
+    "assets/vivos.parquet": "c37e8fc3cf5c4e446960cfa032683d74f759b5146ac475a087e1e327b0cf5d89",
+    "assets/vivos.json": "03c99711881016331bbddf15c1ffb45ecc83bae7f6d48ecf21fe47485a7a3274",
+    "assets/keychron.wav": "85947c590e3831cf835609c11ceddce64dd5acd34eda08d24714c0bcc054ae4d",
+    "assets/VIVOSDEV13_069-5s.wav": "af019f4f1a8fe02bbd74aefe8141f3baa1afbdcd0cb86f7fe221e6e728486605",
+    "assets/VIVOSDEV16_079-5s.wav": "a4047f5d79755b46286eafa9d44f6d7d489e1c70c61412120730365f429e6253",
+    "assets/VIVOSDEV16_267-5s.wav": "04514b561e851888c0325c3688d196ab6ede7d0bb56fcc72fb559aa8cbf7915a",
+    "assets/VIVOSDEV17_189-5s.wav": "9f33c35f6293b5a30484bb25b70a4c8df2d72e8d334a801563cb466b403a716a",
+    "dist/cpu/onnxruntime.dll": "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25",
+    "dist/cpu/onnxruntime_providers_shared.dll": "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d",
+    "dist/cpu/sherpa-onnx-c-api.dll": "31e8f5556639c8688dee865499f7684f40751bf4b7ffbc506bfdd5d1181991e4",
+    "dist/dml/DirectML.dll": "913b6e436b7292f0b3af6d0c37d2201ab3435cb5f0a7c08c0beaa644602f5312",
+    "dist/dml/onnxruntime.dll": "6ed5853e37d8c7b1f27cfb99cafd0006eccee7c97cefdc701ddcde962460ae87",
+    "dist/dml/sherpa-onnx-c-api.dll": "5b30f0c55953751673e3bf0384c64a620e7d3e783b32e644e8521d9e2d8e4153"
+  },
+  "sampling": {
+    "dns": "150/150 synthetic/no_reverb, Microsoft 70f19285c36cca4df2338f9248775ddc50980c6b",
+    "vivos": "760/760 test, 19 speakers",
+    "bootstrap_seed": 180012,
+    "bootstrap_draws": 2000,
+    "inference": "pretrained only, greedy ASR, no random sampling",
+    "quantiles": "nearest rank",
+    "std": "population",
+    "keyboard": "first id per speaker, two SNRs, no randomization"
+  },
+  "load": "The long LL live process overlapped Rust builds, passive taps and the DNS, VIVOS and mechanical typing experiments. Timing is observational. 5 s counts exclude init, user input, audio I/O and text injection.",
+  "pilots": {
+    "initial-live.json": "8 s, fast, 2 hops. Pre-commit pilot; exact binary not captured.",
+    "stable-check.json": "12 s, default engine, 3 hops. Pre-commit pilot; exact binary not captured."
+  },
+  "runs": [
+    {
+      "source_git_sha": "67cf2ffce00343203ddd7eab80ca2b4abcdd2f82",
+      "exe_sha256": "f143ce0fb4b930d3f3ff08f11be82c7f544aa9e0b039f82dd90b3206c9b20473",
+      "commands_by_output": {
+        "live-1800.json": "live --input Realtek --seconds 1800 --prime 3 --profile ll",
+        "devices.json": "devices",
+        "dns-dfn3.json": "dns --profile dfn3 --limit 150",
+        "dns-ll.json": "dns --profile ll --limit 150",
+        "5s/*.json": "transcribe assets/<id>-5s.wav --lang vi --provider <provider> --runs <5 cpu,3 dml>"
+      }
+    },
+    {
+      "source_git_sha": "d41192058299734c9781a77ffb2e7b9fead98160",
+      "exe_sha256": "f5df2d53de25c76053d8b8c0544c52e626e839a55a77f13567d0f36336cad765",
+      "commands_by_output": {
+        "vivos-cpu.json": "vivos --provider cpu",
+        "vivos-zipformer-vi.json": "vivos --provider zipformer-vi"
+      }
+    },
+    {
+      "source_git_sha": "0ee3828a9cdf31b19f5338b1ab957741ced34032",
+      "exe_sha256": "6b2ae8b5961958733b15e8347f24cd09b2f4794c283ee516bad795a1ee06aab6",
+      "commands_by_output": {
+        "latency.json": "latency --seconds 12 --input Realtek"
+      }
+    },
+    {
+      "source_git_sha": "703d075f122e22867f64a9d5e4f141914090a91d",
+      "exe_sha256": "dabf77885682126392f42f3d1dd7d0bb38b081894d07a7046da946f570ecf48c",
+      "commands_by_output": {
+        "dns-study.json": "dns --study --profile dfn3 --limit 150"
+      }
+    },
+    {
+      "source_git_sha": "e5d72e02f05a16b5b6acd20360a57022ec7c3977",
+      "exe_sha256": "1483fb8991b93bc7b98080263b667e3976e31449278a00eca5094d2c8c200ef7",
+      "commands_by_output": {
+        "keyboard.json": "keyboard"
+      }
+    },
+    {
+      "source_git_sha": "67b3ea8cf6e089f79f0839b9d39bbc1e740d6bef",
+      "exe_sha256": "7d97552876b0633ecc2860f07fd9245c3dbca2a9341283068e2c51c74e08607f",
+      "commands_by_output": {
+        "cable-only.json": "latency --seconds 10 --cable-only",
+        "cable-repeat.json": "latency --seconds 20 --cable-only",
+        "routes/*.json": "pwsh -File tools/route-test.ps1 -Mic Realtek"
+      }
+    },
+    {
+      "source_git_sha": "d5a1ef6e044e7af3380175ab95a6095570c25d2f",
+      "exe_sha256": "ce2bb65491747c7c3e9368eb739ce158b9ed864da04acb61590a6e89c839b044",
+      "commands_by_output": {
+        "probe-regular.json": "cable-probe",
+        "probe-fast.json": "cable-probe --fast"
+      }
+    }
+  ],
+  "score_revision": "e5d72e02f05a16b5b6acd20360a57022ec7c3977",
+  "protocol_study_revision": "f0a31f978edba881c8541d6791f9512437839ecf",
+  "privacy": "No real microphone PCM or user transcript. JSON ASR hypotheses refer to public VIVOS speech. Process modules and GPU counters are single observations only."
+}

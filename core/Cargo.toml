@@ -1,0 +1,10 @@
+[package]
+name = "audio-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/meiiie/audioguard-win"
+
+[lints]
+workspace = true

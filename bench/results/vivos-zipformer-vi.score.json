@@ -1,0 +1,215 @@
+{
+  "wer": 0.0461020461020461,
+  "cer": 0.025572474718121584,
+  "ci95": [
+    0.032392235946559114,
+    0.06381260096930533
+  ],
+  "totals": {
+    "words": 7722,
+    "edits": 356,
+    "chars": 25809,
+    "char_edits": 660,
+    "exact": 540
+  },
+  "worst": [
+    {
+      "id": "VIVOSDEV02_R087",
+      "edits": 5,
+      "words": 12,
+      "ms": 188.2849
+    },
+    {
+      "id": "VIVOSDEV10_140",
+      "edits": 5,
+      "words": 14,
+      "ms": 258.12780000000004
+    },
+    {
+      "id": "VIVOSDEV10_262",
+      "edits": 5,
+      "words": 7,
+      "ms": 138.7219
+    },
+    {
+      "id": "VIVOSDEV13_105",
+      "edits": 5,
+      "words": 12,
+      "ms": 345.7863
+    },
+    {
+      "id": "VIVOSDEV02_R071",
+      "edits": 4,
+      "words": 13,
+      "ms": 232.0921
+    }
+  ],
+  "speakers": {
+    "VIVOSDEV01": {
+      "words": 359,
+      "edits": 19,
+      "chars": 1229,
+      "char_edits": 30,
+      "empty": 0,
+      "exact": 29
+    },
+    "VIVOSDEV02": {
+      "words": 387,
+      "edits": 34,
+      "chars": 1250,
+      "char_edits": 79,
+      "empty": 0,
+      "exact": 21
+    },
+    "VIVOSDEV03": {
+      "words": 308,
+      "edits": 11,
+      "chars": 1017,
+      "char_edits": 14,
+      "empty": 0,
+      "exact": 32
+    },
+    "VIVOSDEV04": {
+      "words": 331,
+      "edits": 36,
+      "chars": 1078,
+      "char_edits": 53,
+      "empty": 0,
+      "exact": 22
+    },
+    "VIVOSDEV05": {
+      "words": 351,
+      "edits": 11,
+      "chars": 1185,
+      "char_edits": 11,
+      "empty": 0,
+      "exact": 32
+    },
+    "VIVOSDEV06": {
+      "words": 338,
+      "edits": 9,
+      "chars": 1133,
+      "char_edits": 12,
+      "empty": 0,
+      "exact": 34
+    },
+    "VIVOSDEV07": {
+      "words": 361,
+      "edits": 18,
+      "chars": 1222,
+      "char_edits": 25,
+      "empty": 0,
+      "exact": 28
+    },
+    "VIVOSDEV08": {
+      "words": 355,
+      "edits": 13,
+      "chars": 1180,
+      "char_edits": 20,
+      "empty": 0,
+      "exact": 32
+    },
+    "VIVOSDEV09": {
+      "words": 349,
+      "edits": 24,
+      "chars": 1186,
+      "char_edits": 45,
+      "empty": 0,
+      "exact": 24
+    },
+    "VIVOSDEV10": {
+      "words": 341,
+      "edits": 60,
+      "chars": 1136,
+      "char_edits": 104,
+      "empty": 0,
+      "exact": 14
+    },
+    "VIVOSDEV11": {
+      "words": 339,
+      "edits": 10,
+      "chars": 1127,
+      "char_edits": 19,
+      "empty": 0,
+      "exact": 32
+    },
+    "VIVOSDEV12": {
+      "words": 337,
+      "edits": 6,
+      "chars": 1110,
+      "char_edits": 9,
+      "empty": 0,
+      "exact": 36
+    },
+    "VIVOSDEV13": {
+      "words": 529,
+      "edits": 15,
+      "chars": 1763,
+      "char_edits": 40,
+      "empty": 0,
+      "exact": 33
+    },
+    "VIVOSDEV14": {
+      "words": 504,
+      "edits": 18,
+      "chars": 1691,
+      "char_edits": 43,
+      "empty": 0,
+      "exact": 28
+    },
+    "VIVOSDEV15": {
+      "words": 525,
+      "edits": 9,
+      "chars": 1739,
+      "char_edits": 14,
+      "empty": 0,
+      "exact": 32
+    },
+    "VIVOSDEV16": {
+      "words": 508,
+      "edits": 11,
+      "chars": 1724,
+      "char_edits": 15,
+      "empty": 0,
+      "exact": 31
+    },
+    "VIVOSDEV17": {
+      "words": 495,
+      "edits": 15,
+      "chars": 1636,
+      "char_edits": 29,
+      "empty": 0,
+      "exact": 29
+    },
+    "VIVOSDEV18": {
+      "words": 493,
+      "edits": 25,
+      "chars": 1692,
+      "char_edits": 74,
+      "empty": 0,
+      "exact": 21
+    },
+    "VIVOSDEV19": {
+      "words": 512,
+      "edits": 12,
+      "chars": 1711,
+      "char_edits": 24,
+      "empty": 0,
+      "exact": 30
+    }
+  },
+  "decode_ms": {
+    "max": 380.7995,
+    "mean": 150.1783014473683,
+    "min": 57.160999999999994,
+    "n": 760,
+    "p50": 142.9178,
+    "p95": 240.787,
+    "p99": 315.9035,
+    "p999": 380.7995,
+    "std": 50.12572066805113
+  },
+  "init_ms": 5041.171,
+  "peak_mib": 237.2109375,
+  "source_sha256": "f51f0d651d089c4ea5a7e39fe9a5036c7e0e032f5fb44caec61eed4efa906138"
+}
