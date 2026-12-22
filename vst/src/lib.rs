@@ -1,5 +1,6 @@
 pub mod dfn3_ll;
 pub mod engine;
+pub mod ipc;
 pub mod onnx_pb;
 pub mod vst2;
 

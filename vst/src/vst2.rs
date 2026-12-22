@@ -163,7 +163,9 @@ unsafe extern "C" fn dispatcher_fn(
                     let obj = (*effect).object;
                     if !obj.is_null() {
                         (*effect).object = ptr::null_mut();
-                        drop(Box::from_raw(obj as *mut VstProcessor));
+                        let mut bx = Box::from_raw(obj as *mut VstProcessor);
+                        bx.stop_ipc_watcher();
+                        drop(bx);
                     }
                     drop(Box::from_raw(effect));
                 }
@@ -174,7 +176,10 @@ unsafe extern "C" fn dispatcher_fn(
             return 0;
         };
         match opcode {
-            EFF_OPEN => 1,
+            EFF_OPEN => {
+                proc.start_ipc_watcher();
+                1
+            }
             EFF_SET_PROGRAM => {
                 if value >= 0 {
                     proc.set_program(value as usize);

@@ -1,7 +1,7 @@
 //! Measure actual heap allocations inside `VstProcessor::process_stereo` after initialization.
 
 use audio_core::HOP;
-use audioguard_vst::engine::{PARAM_MODE, VstProcessor};
+use audioguard_vst::engine::{PARAM_ENABLED, PARAM_MODE, PARAM_MUTE, VstProcessor};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -50,7 +50,15 @@ fn hot_path_process_stereo_allocations() {
         proc.set_param(PARAM_MODE, mode);
         ALLOC_COUNT.store(0, Ordering::SeqCst);
         COUNTING.store(true, Ordering::SeqCst);
-        for _ in 0..20 {
+        for step in 0..20 {
+            if step == 5 {
+                proc.set_param(PARAM_MUTE, 1.0);
+            } else if step == 10 {
+                proc.set_param(PARAM_MUTE, 0.0);
+                proc.set_param(PARAM_ENABLED, 0.0);
+            } else if step == 15 {
+                proc.set_param(PARAM_ENABLED, 1.0);
+            }
             proc.process_stereo(&inp, Some(&inp), &mut out_l, Some(&mut out_r), false);
         }
         COUNTING.store(false, Ordering::SeqCst);

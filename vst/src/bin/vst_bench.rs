@@ -91,7 +91,7 @@ fn main() {
         assert_eq!((*eff).magic, K_EFFECT_MAGIC, "Bad VST magic");
         assert_eq!((*eff).num_inputs, 2);
         assert_eq!((*eff).num_outputs, 2);
-        assert_eq!((*eff).num_params, 4);
+        assert_eq!((*eff).num_params, 5);
         assert_eq!(
             ((*eff).dispatcher)(eff, EFF_OPEN, 0, 0, ptr::null_mut(), 0.0),
             1

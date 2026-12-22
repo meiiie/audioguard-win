@@ -1,0 +1,43 @@
+name: Verify AudioGuard-Win
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Check release contents, links, and SVG chart
+        shell: pwsh
+        run: |
+          python scripts/check_release.py
+          python scripts/latency_figure.py --check
+      - name: Verify Rust formatting, lints, architecture, and unit tests
+        shell: pwsh
+        run: ./tools/verify.ps1
+      - name: Verify standalone VST2 plugin crate
+        shell: pwsh
+        working-directory: vst
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --all-targets --locked

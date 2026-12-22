@@ -1,18 +1,25 @@
 //! Real-time VST audio engine: model path discovery, arbitrary block-size FIFO,
-//! 48 kHz native / non-48 kHz linear resample fallback, and atomic parameters.
+//! 48 kHz native / non-48 kHz linear resample fallback, click-free 10 ms crossfade
+//! on Bypass/Mute transitions, and lock-free atomic parameters + telemetry.
 
 use crate::dfn3_ll::{Dfn3Engine, ShieldMode};
+use crate::ipc::{LiveControlState, LiveTelemetry, default_ipc_dir, now_unix_ms};
 use audio_core::{Frame, HOP, RATE, pcm};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 const FIFO_CAP: usize = 16_384;
+const XFER_STEP: f32 = 1.0 / HOP as f32; // Smooth 10 ms (480-sample) de-click ramp
 
-pub const NUM_PARAMS: usize = 4;
+pub const NUM_PARAMS: usize = 5;
 pub const PARAM_ENABLED: usize = 0;
 pub const PARAM_MODE: usize = 1;
 pub const PARAM_MIX: usize = 2;
 pub const PARAM_ATTEN_LIM: usize = 3;
+pub const PARAM_MUTE: usize = 4;
 
 struct RingFifo {
     buf: [f32; FIFO_CAP],
@@ -80,9 +87,8 @@ impl RingFifo {
     }
 }
 
-/// Simple zero-allocation linear stream resampler used only when host sample rate != 48 kHz.
 struct StreamResampler {
-    ratio: f64, // input samples per 1 output sample
+    ratio: f64,
     phase: f64,
     prev: f32,
     primed: bool,
@@ -193,6 +199,65 @@ pub fn discover_models_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|p| has_ll_models(p))
 }
 
+/// Shared lock-free atomic bridge between the real-time audio thread and the IPC watcher thread.
+struct SharedBridge {
+    params: [AtomicU32; NUM_PARAMS],
+    sample_rate_hz: AtomicU32,
+    in_peak_bits: AtomicU32,
+    out_peak_bits: AtomicU32,
+    audio_frames_tick: AtomicU32,
+    has_models: AtomicBool,
+    stop: AtomicBool,
+}
+
+impl SharedBridge {
+    fn new(has_models: bool) -> Self {
+        Self {
+            params: [
+                AtomicU32::new(1.0f32.to_bits()), // Enable = On
+                AtomicU32::new(0.5f32.to_bits()), // Mode = Universal (v4.1)
+                AtomicU32::new(1.0f32.to_bits()), // Mix = 100%
+                AtomicU32::new(1.0f32.to_bits()), // AttLim = 100 dB (Max)
+                AtomicU32::new(0.0f32.to_bits()), // Mute = Off
+            ],
+            sample_rate_hz: AtomicU32::new(RATE as u32),
+            in_peak_bits: AtomicU32::new(0.0f32.to_bits()),
+            out_peak_bits: AtomicU32::new(0.0f32.to_bits()),
+            audio_frames_tick: AtomicU32::new(0),
+            has_models: AtomicBool::new(has_models),
+            stop: AtomicBool::new(false),
+        }
+    }
+
+    fn apply_live_control(&self, st: LiveControlState) {
+        self.params[PARAM_ENABLED].store(
+            if st.enabled { 1.0f32 } else { 0.0f32 }.to_bits(),
+            Ordering::Release,
+        );
+        self.params[PARAM_MODE].store(st.mode_param().to_bits(), Ordering::Release);
+        self.params[PARAM_MIX].store(st.mix.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        self.params[PARAM_ATTEN_LIM].store(st.att_lim.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        self.params[PARAM_MUTE].store(
+            if st.muted { 1.0f32 } else { 0.0f32 }.to_bits(),
+            Ordering::Release,
+        );
+    }
+
+    fn get_param(&self, idx: usize) -> f32 {
+        if idx < NUM_PARAMS {
+            f32::from_bits(self.params[idx].load(Ordering::Acquire))
+        } else {
+            0.0
+        }
+    }
+
+    fn set_param(&self, idx: usize, val: f32) {
+        if idx < NUM_PARAMS && val.is_finite() {
+            self.params[idx].store(val.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        }
+    }
+}
+
 pub struct VstProcessor {
     engine: Option<Box<Dfn3Engine>>,
     sample_rate: f32,
@@ -204,7 +269,10 @@ pub struct VstProcessor {
     down_resampler: StreamResampler,
     seen_ch1_nonzero: bool,
     fifo_primed: bool,
-    params: [AtomicU32; NUM_PARAMS],
+    mute_gain: f32,  // 1.0 = unmuted, 0.0 = muted (smooth 10 ms ramp)
+    filter_mix: f32, // 1.0 = active, 0.0 = bypassed (smooth 10 ms ramp inside STFT/output)
+    shared: Arc<SharedBridge>,
+    watcher: Option<JoinHandle<()>>,
 }
 
 impl VstProcessor {
@@ -219,6 +287,14 @@ impl VstProcessor {
     }
 
     fn with_engine(engine: Option<Box<Dfn3Engine>>) -> Self {
+        let shared = Arc::new(SharedBridge::new(engine.is_some()));
+        // Load persisted streamer control state if already present on disk
+        let ipc_dir = default_ipc_dir();
+        if let Some(st) = LiveControlState::read_from(&ipc_dir) {
+            shared.apply_live_control(st);
+        }
+        let init_muted = shared.get_param(PARAM_MUTE) >= 0.5;
+        let init_enabled = shared.get_param(PARAM_ENABLED) >= 0.5;
         Self {
             engine,
             sample_rate: RATE as f32,
@@ -230,12 +306,77 @@ impl VstProcessor {
             down_resampler: StreamResampler::new(RATE as f64, RATE as f64),
             seen_ch1_nonzero: false,
             fifo_primed: false,
-            params: [
-                AtomicU32::new(1.0f32.to_bits()), // Enabled = On
-                AtomicU32::new(0.5f32.to_bits()), // Mode = Universal (HarmonicShield v4.1)
-                AtomicU32::new(1.0f32.to_bits()), // Mix = 100% Wet
-                AtomicU32::new(1.0f32.to_bits()), // AttenLim = 100 dB (Unlimited)
-            ],
+            mute_gain: if init_muted { 0.0 } else { 1.0 },
+            filter_mix: if init_enabled { 1.0 } else { 0.0 },
+            shared,
+            watcher: None,
+        }
+    }
+
+    /// Start background IPC watcher + telemetry thread (called from `effOpen`, never `DllMain`).
+    pub fn start_ipc_watcher(&mut self) {
+        if self.watcher.is_some() {
+            return;
+        }
+        self.shared.stop.store(false, Ordering::Release);
+        let shared = Arc::clone(&self.shared);
+        let ipc_dir = default_ipc_dir();
+        let initial_seq = LiveControlState::read_from(&ipc_dir).map_or(0, |s| s.seq);
+        if let Ok(handle) = thread::Builder::new()
+            .name("audioguard-vst-ipc".into())
+            .spawn(move || {
+                let mut last_seq = initial_seq;
+                let mut last_tick = shared.audio_frames_tick.load(Ordering::Relaxed);
+                let mut telem_counter = 0u32;
+                while !shared.stop.load(Ordering::Acquire) {
+                    if let Some(st) = LiveControlState::read_from(&ipc_dir)
+                        && st.seq != last_seq
+                    {
+                        last_seq = st.seq;
+                        shared.apply_live_control(st);
+                    }
+                    telem_counter = telem_counter.wrapping_add(1);
+                    if telem_counter.is_multiple_of(2) {
+                        let cur_tick = shared.audio_frames_tick.load(Ordering::Relaxed);
+                        if cur_tick != last_tick {
+                            last_tick = cur_tick;
+                            let in_p = f32::from_bits(
+                                shared
+                                    .in_peak_bits
+                                    .swap(0.0f32.to_bits(), Ordering::Relaxed),
+                            );
+                            let out_p = f32::from_bits(
+                                shared
+                                    .out_peak_bits
+                                    .swap(0.0f32.to_bits(), Ordering::Relaxed),
+                            );
+                            let mode_val = shared.get_param(PARAM_MODE);
+                            let mode_u32 = ShieldMode::from_param(mode_val) as u32;
+                            let telem = LiveTelemetry {
+                                heartbeat_ms: now_unix_ms(),
+                                in_peak: in_p,
+                                out_peak: out_p,
+                                sample_rate: shared.sample_rate_hz.load(Ordering::Relaxed),
+                                enabled: shared.get_param(PARAM_ENABLED) >= 0.5,
+                                muted: shared.get_param(PARAM_MUTE) >= 0.5,
+                                has_models: shared.has_models.load(Ordering::Relaxed),
+                                mode: mode_u32,
+                            };
+                            telem.write_to(&ipc_dir);
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(30));
+                }
+            })
+        {
+            self.watcher = Some(handle);
+        }
+    }
+
+    pub fn stop_ipc_watcher(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(h) = self.watcher.take() {
+            let _ = h.join();
         }
     }
 
@@ -246,6 +387,9 @@ impl VstProcessor {
     pub fn set_sample_rate(&mut self, sr: f32) {
         if sr.is_finite() && (8_000.0..=192_000.0).contains(&sr) {
             self.sample_rate = sr;
+            self.shared
+                .sample_rate_hz
+                .store(sr.round() as u32, Ordering::Relaxed);
             self.reset_streams();
         }
     }
@@ -290,17 +434,11 @@ impl VstProcessor {
     }
 
     pub fn get_param(&self, idx: usize) -> f32 {
-        if idx < NUM_PARAMS {
-            f32::from_bits(self.params[idx].load(Ordering::Relaxed))
-        } else {
-            0.0
-        }
+        self.shared.get_param(idx)
     }
 
     pub fn set_param(&self, idx: usize, val: f32) {
-        if idx < NUM_PARAMS && val.is_finite() {
-            self.params[idx].store(val.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        }
+        self.shared.set_param(idx, val);
     }
 
     pub fn program(&self) -> usize {
@@ -311,25 +449,25 @@ impl VstProcessor {
         self.program = idx.min(2);
         match self.program {
             0 => {
-                // Preset 0: Universal (Speech + Singing v4.1)
                 self.set_param(PARAM_ENABLED, 1.0);
                 self.set_param(PARAM_MODE, 0.5);
                 self.set_param(PARAM_MIX, 1.0);
                 self.set_param(PARAM_ATTEN_LIM, 1.0);
+                self.set_param(PARAM_MUTE, 0.0);
             }
             1 => {
-                // Preset 1: Speech Only (pure DFN3-LL)
                 self.set_param(PARAM_ENABLED, 1.0);
                 self.set_param(PARAM_MODE, 0.0);
                 self.set_param(PARAM_MIX, 1.0);
                 self.set_param(PARAM_ATTEN_LIM, 1.0);
+                self.set_param(PARAM_MUTE, 0.0);
             }
             _ => {
-                // Preset 2: Singing (HarmonicShield v6 SST)
                 self.set_param(PARAM_ENABLED, 1.0);
                 self.set_param(PARAM_MODE, 1.0);
                 self.set_param(PARAM_MIX, 1.0);
                 self.set_param(PARAM_ATTEN_LIM, 1.0);
+                self.set_param(PARAM_MUTE, 0.0);
             }
         }
     }
@@ -349,6 +487,7 @@ impl VstProcessor {
             PARAM_MODE => "Mode",
             PARAM_MIX => "Mix",
             PARAM_ATTEN_LIM => "AttLim",
+            PARAM_MUTE => "Mute",
             _ => "",
         }
     }
@@ -359,6 +498,7 @@ impl VstProcessor {
             PARAM_MODE => "",
             PARAM_MIX => "%",
             PARAM_ATTEN_LIM => "dB",
+            PARAM_MUTE => "",
             _ => "",
         }
     }
@@ -385,11 +525,26 @@ impl VstProcessor {
                     format!("{db:.0}")
                 }
             }
+            PARAM_MUTE => {
+                if v >= 0.5 {
+                    "Muted".into()
+                } else {
+                    "Live".into()
+                }
+            }
             _ => String::new(),
         }
     }
 
-    /// Process a stereo (or mono-in-ch0) audio block. Never allocates on the heap.
+    #[inline]
+    fn update_peak(slot: &AtomicU32, peak: f32) {
+        let prev = f32::from_bits(slot.load(Ordering::Relaxed));
+        if peak > prev {
+            slot.store(peak.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Process a stereo (or mono-in-ch0) audio block with zero heap allocations and 10 ms de-click ramps.
     pub fn process_stereo(
         &mut self,
         in_l: &[f32],
@@ -402,23 +557,38 @@ impl VstProcessor {
         if n == 0 {
             return;
         }
-        let enabled = self.get_param(PARAM_ENABLED) >= 0.5;
-        if !enabled || self.engine.is_none() {
+        let target_muted = self.get_param(PARAM_MUTE) >= 0.5;
+        let mute_target = if target_muted { 0.0f32 } else { 1.0f32 };
+
+        // Model-less graceful fallback (still honors smooth streamer Mute!)
+        if self.engine.is_none() {
+            let mut in_pk = 0.0f32;
+            let mut out_pk = 0.0f32;
             for i in 0..n {
+                self.mute_gain = step_towards(self.mute_gain, mute_target, XFER_STEP);
                 let sl = pcm(in_l[i]);
                 let sr = in_r.map_or(sl, |r| pcm(r[i]));
+                in_pk = in_pk.max(sl.abs()).max(sr.abs());
+                let yl = sl * self.mute_gain;
+                let yr = sr * self.mute_gain;
+                out_pk = out_pk.max(yl.abs()).max(yr.abs());
                 if accumulate {
-                    out_l[i] += sl;
+                    out_l[i] += yl;
                     if let Some(or) = out_r.as_deref_mut() {
-                        or[i] += sr;
+                        or[i] += yr;
                     }
                 } else {
-                    out_l[i] = sl;
+                    out_l[i] = yl;
                     if let Some(or) = out_r.as_deref_mut() {
-                        or[i] = sr;
+                        or[i] = yr;
                     }
                 }
             }
+            Self::update_peak(&self.shared.in_peak_bits, in_pk);
+            Self::update_peak(&self.shared.out_peak_bits, out_pk);
+            self.shared
+                .audio_frames_tick
+                .fetch_add(1, Ordering::Relaxed);
             return;
         }
 
@@ -429,8 +599,10 @@ impl VstProcessor {
             self.seen_ch1_nonzero = true;
         }
 
+        let enabled = self.get_param(PARAM_ENABLED) >= 0.5;
+        let filter_target = if enabled { 1.0f32 } else { 0.0f32 };
         let mode = ShieldMode::from_param(self.get_param(PARAM_MODE));
-        let mix = self.get_param(PARAM_MIX);
+        let user_mix = self.get_param(PARAM_MIX);
         let att_lim_db = 6.0 + self.get_param(PARAM_ATTEN_LIM) * 94.0;
         let native_48k = (self.sample_rate - RATE as f32).abs() < 1.0;
 
@@ -448,7 +620,8 @@ impl VstProcessor {
             self.fifo_primed = true;
         }
 
-        // Step 1: Push incoming samples (downmixing stereo/dual-mono without dropping mono-left gain)
+        // Step 1: Push incoming samples (keeping model & STFT warm even when bypassed for click-free toggle!)
+        let mut in_pk = 0.0f32;
         if native_48k {
             for i in 0..n {
                 let s = if self.seen_ch1_nonzero {
@@ -460,6 +633,7 @@ impl VstProcessor {
                 } else {
                     pcm(in_l[i])
                 };
+                in_pk = in_pk.max(s.abs());
                 self.in_fifo.push(s);
             }
         } else {
@@ -473,16 +647,20 @@ impl VstProcessor {
                 } else {
                     pcm(in_l[i])
                 };
+                in_pk = in_pk.max(s.abs());
                 let fifo = &mut self.in_fifo;
                 self.up_resampler.push_sample(s, |x| fifo.push(x));
             }
         }
 
-        // Step 2: Run DFN3-LL + HarmonicShield on every complete 480-sample hop
+        // Step 2: Run DFN3-LL + HarmonicShield with phase-exact bypass crossfade (0 phase jump on toggle!)
         let mut hop = [0.0f32; HOP];
         if let Some(eng) = &mut self.engine {
             while self.in_fifo.pop_hop(&mut hop) {
-                let y = eng.process_hop(&hop, mode, mix, att_lim_db);
+                // Smoothly step filter_mix over ~2 hops (20 ms) when toggling Enable <-> Bypass
+                self.filter_mix = step_towards(self.filter_mix, filter_target, 0.5);
+                let eff_mix = user_mix * self.filter_mix;
+                let y = eng.process_hop(&hop, mode, eff_mix, att_lim_db);
                 if native_48k {
                     for s in y {
                         self.out_fifo.push(s);
@@ -497,9 +675,12 @@ impl VstProcessor {
             }
         }
 
-        // Step 3: Drain exact `n` samples into host output buffers (never underflows after prime)
+        // Step 3: Drain exact `n` samples with smooth 10 ms sample-by-sample mute ramp (zero click!)
+        let mut out_pk = 0.0f32;
         for i in 0..n {
-            let y = self.out_fifo.pop().unwrap_or(0.0);
+            self.mute_gain = step_towards(self.mute_gain, mute_target, XFER_STEP);
+            let y = self.out_fifo.pop().unwrap_or(0.0) * self.mute_gain;
+            out_pk = out_pk.max(y.abs());
             if accumulate {
                 out_l[i] += y;
                 if let Some(or) = out_r.as_deref_mut() {
@@ -512,6 +693,12 @@ impl VstProcessor {
                 }
             }
         }
+
+        Self::update_peak(&self.shared.in_peak_bits, in_pk);
+        Self::update_peak(&self.shared.out_peak_bits, out_pk);
+        self.shared
+            .audio_frames_tick
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn out_fifo_len(&self) -> usize {
@@ -539,7 +726,6 @@ impl VstProcessor {
         let mut offset = 0usize;
         while offset < sample_frames {
             let chunk = (sample_frames - offset).min(CHUNK);
-            // Copy inputs first so `&[f32]` NEVER aliases `&mut [f32]` even when `in0 == out0`.
             unsafe {
                 std::ptr::copy_nonoverlapping(in0.add(offset), tmp_l.as_mut_ptr(), chunk);
                 if has_r {
@@ -561,6 +747,23 @@ impl VstProcessor {
             );
             offset += chunk;
         }
+    }
+}
+
+#[inline]
+fn step_towards(cur: f32, target: f32, step: f32) -> f32 {
+    if cur < target {
+        (cur + step).min(target)
+    } else if cur > target {
+        (cur - step).max(target)
+    } else {
+        target
+    }
+}
+
+impl Drop for VstProcessor {
+    fn drop(&mut self) {
+        self.stop_ipc_watcher();
     }
 }
 

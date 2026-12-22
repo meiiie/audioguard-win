@@ -1,0 +1,304 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [string]$SourceDir = $PSScriptRoot,
+    [string]$EqApoDir = 'C:\Program Files\EqualizerAPO',
+    [string]$ObsVstDir = 'C:\Program Files\VSTPlugins',
+    [string]$AppInstallDir = '',
+    [string]$IpcDir = '',
+    [string]$StartMenuDir = '',
+    [string]$DeviceFilter = 'all',
+    [switch]$InstallObs,
+    [switch]$ObsOnly,
+    [switch]$NoAutostart,
+    [switch]$SkipShortcut,
+    [switch]$SkipRegistry,
+    [switch]$NoLaunch,
+    [switch]$SkipModelDownload
+)
+
+$ErrorActionPreference = 'Stop'
+
+# Pinned upstream DeepFilterNet3-LL (MIT / Apache-2.0) hashes from tools/models.json
+$DfnArchiveUrl = 'https://raw.githubusercontent.com/Rikorose/DeepFilterNet/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models/DeepFilterNet3_ll_onnx.tar.gz'
+$DfnArchiveSha = '5998E58E8BA0E09BB76986EF97B84AFA065A571EF282D4A1222F341E3251CF3A'
+$ModelHashes = @{
+    'enc.onnx'     = 'C881C5AA9B43C1C1842A323CEA1A4ECE78CB23F98B856AA3FC743118A93C1FFB'
+    'erb_dec.onnx' = 'B43B7D841CF3DF9069FA35063F1B0E42B165E94E4198CBFBF1B0D45C9D9F8E31'
+    'df_dec.onnx'  = 'FD5D9E15CBBD66F8FFE995BBA8300FF720CB20DA9F5B6A962500A6FC38CA226C'
+}
+
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$BlockStart = '# >>> AudioGuard-Win >>>'
+$BlockEnd = '# <<< AudioGuard-Win <<<'
+
+function Resolve-BinaryDir([string]$BaseDir) {
+    $candidates = @(
+        $BaseDir,
+        (Join-Path $BaseDir '..\dist\vst'),
+        (Join-Path $BaseDir 'dist\vst')
+    )
+    foreach ($c in $candidates) {
+        if ((Test-Path -LiteralPath (Join-Path $c 'audioguard_vst.dll')) -and
+            (Test-Path -LiteralPath (Join-Path $c 'audioguard_deck.exe'))) {
+            return (Resolve-Path -LiteralPath $c).Path
+        }
+    }
+    throw "Could not find audioguard_vst.dll and audioguard_deck.exe in '$BaseDir'. Run vst/build_vst.ps1 first or extract the full release ZIP."
+}
+
+function Test-VerifiedModels([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir)) { return $false }
+    foreach ($name in $ModelHashes.Keys) {
+        $p = Join-Path $Dir $name
+        if (-not (Test-Path -LiteralPath $p)) { return $false }
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToUpperInvariant()
+        if ($hash -ne $ModelHashes[$name]) {
+            throw "SHA-256 mismatch for '$p' (expected $($ModelHashes[$name]), got $hash). Refusing to install tampered model."
+        }
+    }
+    return $true
+}
+
+function Resolve-OrDownloadModels([string]$BaseDir, [string]$BinDir, [string]$CacheRoot) {
+    $candidates = @(
+        (Join-Path $BinDir 'll'),
+        (Join-Path $BaseDir 'll'),
+        (Join-Path $BaseDir '..\assets\ll'),
+        (Join-Path $BaseDir 'assets\ll')
+    )
+    foreach ($c in $candidates) {
+        if (Test-VerifiedModels $c) {
+            return (Resolve-Path -LiteralPath $c).Path
+        }
+    }
+
+    if ($SkipModelDownload) {
+        throw "DeepFilterNet3-LL ONNX models not found locally and -SkipModelDownload was set."
+    }
+
+    Write-Host "[Models] Downloading verified DeepFilterNet3-LL weights (MIT / Apache-2.0)..." -ForegroundColor Cyan
+    $llCache = Join-Path $CacheRoot 'll_cache'
+    New-Item -ItemType Directory -Force -Path $llCache | Out-Null
+    $archive = Join-Path $llCache 'DeepFilterNet3_ll_onnx.tar.gz'
+    $partial = "$archive.partial"
+
+    if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+    & curl.exe --fail --location --silent --show-error --retry 3 --max-time 300 $DfnArchiveUrl --output $partial
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to download DeepFilterNet3-LL archive from upstream GitHub."
+    }
+    $dlHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $partial).Hash.ToUpperInvariant()
+    if ($dlHash -ne $DfnArchiveSha) {
+        Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+        throw "Downloaded archive SHA-256 mismatch (expected $DfnArchiveSha, got $dlHash)."
+    }
+    Move-Item -LiteralPath $partial -Destination $archive -Force
+
+    & tar.exe -xf $archive -C $llCache --strip-components 2
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to extract DeepFilterNet3_ll_onnx.tar.gz using tar.exe."
+    }
+    if (-not (Test-VerifiedModels $llCache)) {
+        throw "Extracted ONNX files failed SHA-256 verification."
+    }
+    Write-Host "[Models] Verified enc.onnx, erb_dec.onnx, df_dec.onnx (SHA-256 OK)." -ForegroundColor Green
+    return $llCache
+}
+
+function Copy-VstBundle([string]$BinDir, [string]$ModelDir, [string]$TargetVstDir) {
+    New-Item -ItemType Directory -Force -Path $TargetVstDir | Out-Null
+    $targetDll = Join-Path $TargetVstDir 'audioguard_vst.dll'
+    try {
+        Copy-Item -LiteralPath (Join-Path $BinDir 'audioguard_vst.dll') -Destination $targetDll -Force
+    } catch {
+        throw "Could not overwrite '$targetDll' (it may be loaded by audiodg.exe or OBS). Close OBS / temporarily disable the VST in Equalizer APO Configurator, then re-run the installer. Details: $($_.Exception.Message)"
+    }
+    $targetLl = Join-Path $TargetVstDir 'll'
+    New-Item -ItemType Directory -Force -Path $targetLl | Out-Null
+    foreach ($name in $ModelHashes.Keys) {
+        Copy-Item -LiteralPath (Join-Path $ModelDir $name) -Destination (Join-Path $targetLl $name) -Force
+    }
+    return $targetDll
+}
+
+function Remove-AudioGuardBlock([string]$Text) {
+    $pattern = '(?ms)(?:\r?\n)*' + [regex]::Escape($BlockStart) + '.*?' + [regex]::Escape($BlockEnd) + '\r?\n?'
+    $cleaned = [regex]::Replace($Text, $pattern, '')
+    return $cleaned.TrimEnd("`r", "`n")
+}
+
+function Stop-RunningDeck([string]$TargetExe) {
+    $procs = Get-Process -Name 'audioguard_deck' -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+        try {
+            $pPath = $p.Path
+            if ([string]::IsNullOrEmpty($pPath) -or ($pPath -ieq $TargetExe)) {
+                $p.CloseMainWindow() | Out-Null
+                if (-not $p.WaitForExit(1500)) {
+                    $p.Kill()
+                    $p.WaitForExit(1500) | Out-Null
+                }
+            }
+        } catch {
+            # Ignore process exit race
+        }
+    }
+}
+
+function Write-Shortcut([string]$LinkPath, [string]$TargetPath, [string]$WorkDir, [string]$Description) {
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($LinkPath)
+    $sc.TargetPath = $TargetPath
+    $sc.WorkingDirectory = $WorkDir
+    $sc.Description = $Description
+    $sc.Save()
+}
+
+if ([string]::IsNullOrWhiteSpace($AppInstallDir)) {
+    $AppInstallDir = Join-Path $env:LOCALAPPDATA 'AudioGuard'
+}
+if ([string]::IsNullOrWhiteSpace($IpcDir)) {
+    $pub = if (-not [string]::IsNullOrWhiteSpace($env:PUBLIC)) { $env:PUBLIC } else { 'C:\Users\Public' }
+    $IpcDir = Join-Path $pub 'AudioGuard'
+}
+if ([string]::IsNullOrWhiteSpace($StartMenuDir)) {
+    $StartMenuDir = [Environment]::GetFolderPath('Programs')
+}
+
+$binDir = Resolve-BinaryDir $SourceDir
+$modelDir = Resolve-OrDownloadModels $SourceDir $binDir $AppInstallDir
+
+Write-Host ""
+Write-Host "=== AudioGuard-Win VST2 + Streamer Mic Deck Installer ===" -ForegroundColor Cyan
+Write-Host "Source binaries : $binDir"
+Write-Host "Verified models : $modelDir"
+
+# 1. Install Streamer Mic Deck into user LocalAppData
+New-Item -ItemType Directory -Force -Path $AppInstallDir | Out-Null
+$deckTarget = Join-Path $AppInstallDir 'audioguard_deck.exe'
+Stop-RunningDeck $deckTarget
+Copy-Item -LiteralPath (Join-Path $binDir 'audioguard_deck.exe') -Destination $deckTarget -Force
+foreach ($extra in 'uninstall_vst.ps1', 'Uninstall-AudioGuard-VST.cmd', 'README.md', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md') {
+    $srcExtra = Join-Path $SourceDir $extra
+    if (-not (Test-Path -LiteralPath $srcExtra)) {
+        $srcExtra = Join-Path $binDir $extra
+    }
+    if (Test-Path -LiteralPath $srcExtra) {
+        Copy-Item -LiteralPath $srcExtra -Destination (Join-Path $AppInstallDir $extra) -Force
+    }
+}
+Write-Host "[OK] Installed AudioGuard Mic Deck -> $deckTarget" -ForegroundColor Green
+
+# 2. Initialize cross-session IPC folder (C:\Users\Public\AudioGuard)
+New-Item -ItemType Directory -Force -Path $IpcDir | Out-Null
+$stateFile = Join-Path $IpcDir 'live_state.bin'
+if (-not (Test-Path -LiteralPath $stateFile)) {
+    $prevIpc = $env:AUDIOGUARD_IPC_DIR
+    try {
+        $env:AUDIOGUARD_IPC_DIR = $IpcDir
+        Start-Process -FilePath $deckTarget -ArgumentList '--cmd', 'on' -Wait -NoNewWindow
+    } finally {
+        if ($null -eq $prevIpc) {
+            Remove-Item Env:AUDIOGUARD_IPC_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:AUDIOGUARD_IPC_DIR = $prevIpc
+        }
+    }
+}
+Write-Host "[OK] Cross-session live IPC ready -> $IpcDir" -ForegroundColor Green
+
+# 3. Start Menu shortcut & optional per-user autostart
+if (-not $SkipShortcut -and -not [string]::IsNullOrWhiteSpace($StartMenuDir)) {
+    New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
+    $lnkPath = Join-Path $StartMenuDir 'AudioGuard Mic Deck.lnk'
+    Write-Shortcut $lnkPath $deckTarget $AppInstallDir 'AudioGuard-Win live microphone denoiser control deck (Ctrl+Alt+N/S/M/A)'
+    Write-Host "[OK] Created Start Menu shortcut -> $lnkPath" -ForegroundColor Green
+}
+
+if (-not $NoAutostart -and -not $SkipRegistry) {
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    if (Test-Path $runKey) {
+        Set-ItemProperty -Path $runKey -Name 'AudioGuardMicDeck' -Value "`"$deckTarget`" --minimized"
+        Write-Host "[OK] Enabled per-user autostart (minimized to tray)" -ForegroundColor Green
+    }
+}
+
+# 4. Install VST2 plugin into Equalizer APO (physical microphone, Stage: capture only)
+$eqInstalled = $false
+if (-not $ObsOnly) {
+    if (Test-Path -LiteralPath $EqApoDir) {
+        $eqVstDir = Join-Path $EqApoDir 'VSTPlugins'
+        $eqCfgDir = Join-Path $EqApoDir 'config'
+        New-Item -ItemType Directory -Force -Path $eqCfgDir | Out-Null
+
+        $installedDll = Copy-VstBundle $binDir $modelDir $eqVstDir
+
+        $agCfgPath = Join-Path $eqCfgDir 'audioguard.txt'
+        $agCfgLines = @(
+            '# AudioGuard-Win Physical Microphone Denoiser (DFN3-LL + HarmonicShield)',
+            '# Managed by AudioGuard-Win installer. Live hotkeys via AudioGuard Mic Deck: Ctrl+Alt+N / S / M / A.',
+            '# Scoped strictly to Stage: capture so playback speakers and headphones are never processed.',
+            'Stage: capture',
+            "Device: $DeviceFilter",
+            "VSTPlugin: Library `"$installedDll`""
+        )
+        [System.IO.File]::WriteAllText($agCfgPath, ($agCfgLines -join "`r`n") + "`r`n", $Utf8NoBom)
+
+        $mainCfgPath = Join-Path $eqCfgDir 'config.txt'
+        $backupPath = Join-Path $eqCfgDir 'config.txt.audioguard.bak'
+        $existingText = ''
+        if (Test-Path -LiteralPath $mainCfgPath) {
+            $existingText = [System.IO.File]::ReadAllText($mainCfgPath, [System.Text.Encoding]::UTF8)
+            if (-not (Test-Path -LiteralPath $backupPath)) {
+                Copy-Item -LiteralPath $mainCfgPath -Destination $backupPath -Force
+                Write-Host "[OK] Backed up original Equalizer APO config -> $backupPath" -ForegroundColor Green
+            }
+        }
+
+        $cleanBody = Remove-AudioGuardBlock $existingText
+        $agBlock = "$BlockStart`r`nInclude: audioguard.txt`r`n$BlockEnd`r`n"
+        $newConfig = if ([string]::IsNullOrEmpty($cleanBody)) {
+            $agBlock
+        } else {
+            "$cleanBody`r`n`r`n$agBlock"
+        }
+        [System.IO.File]::WriteAllText($mainCfgPath, $newConfig, $Utf8NoBom)
+        $eqInstalled = $true
+
+        Write-Host "[OK] Installed VST2 plugin -> $installedDll" -ForegroundColor Green
+        Write-Host "[OK] Configured Equalizer APO capture filter -> $agCfgPath" -ForegroundColor Green
+    } else {
+        Write-Warning "Equalizer APO was not detected at '$EqApoDir'."
+        Write-Host "  To filter your physical Windows microphone globally (Discord/Zoom/Zalo/games):" -ForegroundColor Yellow
+        Write-Host "    1. Install Equalizer APO (GPLv2): https://sourceforge.net/projects/equalizerapo/" -ForegroundColor Yellow
+        Write-Host "    2. Open Equalizer APO Configurator -> Capture devices -> check your mic -> reboot." -ForegroundColor Yellow
+        Write-Host "    3. Re-run Install-AudioGuard-VST.cmd (or use -ObsOnly for OBS Studio only)." -ForegroundColor Yellow
+    }
+}
+
+# 5. Optional OBS Studio / DAW VST2 path
+$obsInstalled = $false
+if ($InstallObs -or $ObsOnly) {
+    $obsDll = Copy-VstBundle $binDir $modelDir $ObsVstDir
+    $obsInstalled = $true
+    Write-Host "[OK] Installed OBS / DAW VST2 plugin -> $obsDll" -ForegroundColor Green
+}
+
+# 6. Launch Streamer Mic Deck
+if (-not $NoLaunch) {
+    Start-Process -FilePath $deckTarget -WorkingDirectory $AppInstallDir
+}
+
+Write-Host ""
+Write-Host "=== Installation Summary ===" -ForegroundColor Cyan
+Write-Host "  AudioGuard Mic Deck : Installed ($deckTarget)"
+Write-Host "  Equalizer APO VST2  : $(if ($eqInstalled) { "Installed ($EqApoDir\VSTPlugins\audioguard_vst.dll)" } else { 'Not installed' })"
+Write-Host "  OBS / DAW VST2      : $(if ($obsInstalled) { "Installed ($ObsVstDir\audioguard_vst.dll)" } else { 'Skipped (pass -InstallObs to add)' })"
+Write-Host ""
+Write-Host "  Live Streamer Hotkeys (work mid-call / in-game, 10 ms click-free crossfade):"
+Write-Host "    Ctrl+Alt+N  : Toggle Denoiser ON / BYPASS"
+Write-Host "    Ctrl+Alt+S  : Cycle Mode (Speech -> Universal -> Singing v6)"
+Write-Host "    Ctrl+Alt+M  : Streamer Mic MUTE (pins red corner HUD)"
+Write-Host "    Ctrl+Alt+A  : Cycle Strength (Max 100 dB -> Natural 20 dB -> Light 12 dB)"
+Write-Host ""

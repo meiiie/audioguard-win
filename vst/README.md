@@ -1,18 +1,69 @@
-# AudioGuard-Win VST2 Plugin (`audioguard_vst.dll`)
+# AudioGuard-Win VST2 Plugin & Streamer Mic Deck
 
-Standalone 64-bit Windows VST 2.4 audio plugin wrapping AudioGuard-Win's pure-Rust AVX2+FMA **DeepFilterNet3-LL** denoiser and **HarmonicShield** (`v4.1 Universal` and `v6 SST`).
+Standalone 64-bit Windows VST 2.4 audio plugin (`audioguard_vst.dll`) and native Win32 live control deck (`audioguard_deck.exe`) wrapping AudioGuard-Win's pure-Rust AVX2+FMA **DeepFilterNet3-LL** denoiser and **HarmonicShield** (`v4.1 Universal` and `v6 SST`).
 
-Use it directly inside **Equalizer APO** (filtering your physical Windows microphone without VB-CABLE or disabling Secure Boot) or inside **OBS Studio**, **Reaper**, **Audacity**, and **VoiceMeeter**.
+Use it directly inside **Equalizer APO** (filtering your physical Windows microphone globally for Discord, Zoom, Zalo, and games — without VB-CABLE or disabling Secure Boot) or inside **OBS Studio**, **Reaper**, **Audacity**, and **VoiceMeeter**.
 
-## Build and verify
+## Streamer live controls (`audioguard_deck.exe`)
 
-Run from the repository root on Windows x64 (requires Rust `1.97.1` MSVC and ONNX weights downloaded once via `tools/setup.ps1`):
+Control your physical microphone mid-call or mid-game without opening Equalizer APO or restarting your voice app:
+
+| Global Hotkey | Action | Behavior |
+|---|---|---|
+| `Ctrl+Alt+N` | Toggle Filter (`ON` / `BYPASS`) | 20 ms phase-exact STFT crossfade (keeps DFN3-LL warm, zero click) |
+| `Ctrl+Alt+S` | Cycle Mode | `Speech (DFN3-LL)` → `Universal (Speech+Sing v4.1)` → `Singing (Shield v6)` |
+| `Ctrl+Alt+M` | Streamer Mic Mute | 10 ms smooth ramp to silence (`0` click), pins crimson corner HUD |
+| `Ctrl+Alt+A` | Cycle Strength | `Max (100 dB)` → `Natural (20 dB)` → `Light (12 dB)` |
+
+Features:
+- **Native Win32/GDI dark-slate deck (`251 KB`):** live input/output meters, live VST heartbeat indicator, preset/strength pills, and wet/dry mix slider.
+- **System Tray + Floating Corner HUD:** dynamic color tray icon (green = active, sky = singing, amber = bypass, red = muted) and non-focus-stealing top-right HUD pill (`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, auto-hides after 1.8 s when unmuted, stays pinned crimson while muted).
+- **Macro CLI for Stream Deck / AutoHotkey / gaming mice:** run `audioguard_deck.exe --cmd <action>` (supports `toggle`, `on`, `off`, `mute`, `unmute`, `mute-toggle`, `mode [0|1|2]`, `att [max|natural|light]`, `mix <0..100>`, `status`).
+- **Cross-session IPC with zero Admin at runtime:** communicates via 32-byte CRC32-protected `C:\Users\Public\AudioGuard\live_state.bin` and `live_telemetry.bin` (Windows default ACLs grant both `NT AUTHORITY\INTERACTIVE` and `audiodg.exe`'s `NT AUTHORITY\LOCAL SERVICE` access).
+
+## Quick install (1-click installer & uninstaller)
+
+### Option A — Filter your physical Windows microphone globally (Equalizer APO)
+
+No Secure Boot changes or virtual audio cables are required.
+
+1. Download and install [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) (GPLv2, requires Administrator once).
+2. In Equalizer APO **Configurator**, open the **Capture devices** tab, check your physical microphone (for example `Microphone Array (Realtek(R) Audio)`), and reboot when prompted.
+3. In Windows **Sound Settings → More sound settings → Recording → Properties → Advanced**:
+   - Set the microphone format to **48000 Hz** (native rate, lowest latency; `44100 Hz` also works via built-in resampling).
+   - Uncheck **Allow applications to take exclusive control of this device** if an app bypasses Equalizer APO.
+4. Build locally (`powershell -ExecutionPolicy Bypass -File vst/build_vst.ps1`) or extract a release ZIP (`AudioGuard-VST-0.1.0-win-x64.zip`), then double-click **`Install-AudioGuard-VST.cmd`** (or run `install_vst.ps1`).
+   - Verifies SHA-256 of `ll/{enc,erb_dec,df_dec}.onnx` (or automatically downloads the pinned MIT DeepFilterNet3-LL weights if absent).
+   - Installs `audioguard_vst.dll` + `ll/` into `C:\Program Files\EqualizerAPO\VSTPlugins\`.
+   - Backs up your existing `config.txt` once (`config.txt.audioguard.bak`), writes `config\audioguard.txt` scoped strictly to **`Stage: capture`** (so your speakers/headphones are never processed), and inserts a clean `# >>> AudioGuard-Win >>>` include block.
+   - Installs `audioguard_deck.exe` to `%LOCALAPPDATA%\AudioGuard\`, adds a Start Menu shortcut, and enables minimized tray autostart (pass `-NoAutostart` to skip).
+5. Select your **physical microphone directly** in Discord, Zoom, Zalo, or OBS — no `CABLE Output` needed.
+
+To uninstall cleanly without touching Equalizer APO or your other filters, double-click **`Uninstall-AudioGuard-VST.cmd`** (or run `uninstall_vst.ps1`).
+
+**Caveats:** Equalizer APO sets `DisableProtectedAudioDG = 1` while installed (affecting protected DRM audio paths), and major Windows feature updates can require re-applying the microphone hook in Equalizer APO Configurator.
+
+### Option B — Use in OBS Studio / DAW only (no Equalizer APO)
+
+Run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File vst/install_vst.ps1 -ObsOnly
+```
+
+Or copy `audioguard_vst.dll` and `ll/` into `C:\Program Files\VSTPlugins\`, then in OBS Studio right-click your Microphone source → **Filters** → **+** → **VST 2.x Plug-in** → choose `audioguard_vst`.
+
+## Build, test, and package from source
+
+Run from the repository root on Windows x64 (requires Rust `1.97.1` MSVC):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File vst/build_vst.ps1 -RunBench
+powershell -ExecutionPolicy Bypass -File vst/build_release_zip.ps1 -SkipBuild
 ```
 
-This runs `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, unit tests, the zero-allocation hot-path test (`tests/no_alloc.rs`), compiles `dist/vst/audioguard_vst.dll` (`~1.4 MB`, no external third-party DLLs), copies `assets/ll/{enc,erb_dec,df_dec}.onnx` into `dist/vst/ll/`, and runs the C-ABI VST2 host harness `dist/vst/vst_bench.exe`.
+- `build_vst.ps1` runs `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, unit tests, `tests/no_alloc.rs`, `tests/live_control.rs`, compiles `audioguard_vst.dll`, `audioguard_deck.exe`, and `vst_bench.exe`, and stages everything (including `ll/*.onnx` and the `.cmd`/`.ps1` installers) into `dist/vst/`.
+- `build_release_zip.ps1` packages a portable `~730 KB` redistributable archive `dist/AudioGuard-VST-0.1.0-win-x64.zip` (pass `-IncludeModels` to bundle `ll/*.onnx` for offline installs).
 
 ## Measured host-harness performance
 
@@ -20,8 +71,9 @@ Recorded on Windows 11 x64 (Intel Core i7-11800H, 48 kHz, 480-sample / 10 ms hop
 
 | Check | Result |
 |---|---|
-| Binary & imports | `audioguard_vst.dll` (`1.37 MB`); Windows OS + UCRT/VCRUNTIME140 only (no `onnxruntime.dll` or `tract`) |
-| Hot-path heap allocations | `0` allocations per hop across all 3 modes (`vst/tests/no_alloc.rs`) |
+| Binaries & imports | `audioguard_vst.dll` (`1.40 MB`) + `audioguard_deck.exe` (`251 KB`); Windows OS + UCRT/VCRUNTIME140 only (no `onnxruntime.dll` or `tract`) |
+| Hot-path heap allocations | `0` allocations per hop across all 3 modes including live Mute & Bypass transitions (`vst/tests/no_alloc.rs`) |
+| Click-free live transitions | `3/3` pass in `vst/tests/live_control.rs` (CRC corruption guard, 10 ms mute / 20 ms bypass crossfade `max_step < 0.08`, live IPC watcher + telemetry) |
 | 30,000 hops (5 min, Preset 0 `Univ`) | `mean 2.13 ms`, `p50 2.08 ms`, `p95 2.55 ms`, `p99 2.79 ms`, `max 4.46 ms`, `0 / 30,000` over 10 ms, `0` non-finite |
 | Block sizes & aliasing | Passes `128, 256, 441, 480, 512, 1024` samples (`initialDelay = 480` on 480-sample quantum, `960` otherwise) + in-place `inputs == outputs` |
 | Numerical parity vs `audioguard.exe` | `max |EXE - VST| = 0.000000` on 5 real DNS 2020 clips (`+1.85` to `+15.14 dB` ΔSI-SDR) |
@@ -30,7 +82,7 @@ Recorded on Windows 11 x64 (Intel Core i7-11800H, 48 kHz, 480-sample / 10 ms hop
 
 ## Parameters and presets
 
-All VST 2.4 parameter strings stay within `<= 7` ASCII characters (`char[8]` safe) and the plugin declares no custom editor (`effFlagsHasEditor = 0`) for clean Equalizer APO compatibility.
+All VST 2.4 parameter strings stay within `<= 7` ASCII characters (`char[8]` safe) and the plugin declares no custom editor (`effFlagsHasEditor = 0`) for clean Equalizer APO compatibility. Live IPC updates from `audioguard_deck.exe` override the active settings smoothly while audio is running.
 
 | Index | Name | Range | Meaning |
 |---:|---|---|---|
@@ -38,6 +90,7 @@ All VST 2.4 parameter strings stay within `<= 7` ASCII characters (`char[8]` saf
 | `1` | `Mode` | `0.0` / `0.5` / `1.0` | `Speech` (pure DFN3-LL), `Univ` (DFN3-LL + HarmonicShield v4.1, default `0.5`), or `SingV6` (DFN3-LL + HarmonicShield v6 SST). |
 | `2` | `Mix` | `0.0..1.0` | Phase-aligned wet/dry blend (`0%..100%`, default `100%`). |
 | `3` | `AttLim` | `0.0..1.0` | Attenuation limit `6..100 dB` (`1.0 = Max`, default `1.0`). Lower to `~0.15` (`~20 dB`) to preserve light room ambience. |
+| `4` | `Mute` | `0.0` / `1.0` | `Live` (`< 0.5`, default `0.0`) or `Muted` (`>= 0.5`, 10 ms click-free fade to zero). |
 
 Presets: `0` = `Universal (v4.1)`, `1` = `Speech (DFN3-LL)`, `2` = `Singing (v6 SST)`.
 
@@ -46,35 +99,9 @@ Presets: `0` = `Universal (v4.1)`, `1` = `Speech (DFN3-LL)`, `2` = `Singing (v6 
 Because `audiodg.exe` runs under `NT AUTHORITY\LOCAL SERVICE` with working directory `C:\Windows\System32`, the DLL locates `enc.onnx`, `erb_dec.onnx`, and `df_dec.onnx` relative to its own path (`GetModuleFileNameW`) in this order:
 
 1. `%AUDIOGUARD_MODELS_DIR%` (or `%AUDIOGUARD_MODELS_DIR%\ll`)
-2. `<dll_dir>\ll\` (recommended: copy `dist\vst\audioguard_vst.dll` and `dist\vst\ll\` together)
+2. `<dll_dir>\ll\` (default layout written by `install_vst.ps1`)
 3. `<dll_dir>\audioguard_ll\`
 4. `<dll_dir>\..\assets\ll\` or `<dll_dir>\..\..\assets\ll\`
 5. `%ProgramData%\AudioGuard\ll\`
 
 If the weights are missing, the plugin **does not crash** the host; it passes audio through unchanged and reports `NoModel` on parameter `Enable`.
-
-## Use directly on your physical Windows microphone (Equalizer APO)
-
-No Secure Boot changes or virtual audio cables are required.
-
-1. Download and install [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) (GPLv2, requires Administrator once).
-2. In Equalizer APO **Configurator**, open the **Capture devices** tab, check your physical microphone (for example `Microphone Array (Realtek(R) Audio)`), and reboot when prompted.
-3. In Windows **Sound Settings -> More sound settings -> Recording -> Properties -> Advanced**:
-   - Set the microphone format to **48000 Hz** (native rate, lowest latency; `44100 Hz` also works via built-in resampling).
-   - Uncheck **Allow applications to take exclusive control of this device** if an app bypasses Equalizer APO.
-4. Copy **both** `dist\vst\audioguard_vst.dll` and the folder `dist\vst\ll\` into `C:\Program Files\EqualizerAPO\VSTPlugins\` (files inside `Program Files` are readable by `LOCAL SERVICE`).
-5. Open Equalizer APO **Configuration Editor** (or edit `C:\Program Files\EqualizerAPO\config\config.txt`) and add:
-
-```text
-Device: Microphone Array
-VSTPlugin: Library "audioguard_vst.dll" Enable 1 Mode 0.5 Mix 1 AttLim 1
-```
-
-6. Select your **physical microphone directly** in Discord, Zoom, Zalo, or OBS — no `CABLE Output` needed.
-
-**Caveats:** Equalizer APO sets `DisableProtectedAudioDG = 1` while installed (affecting protected DRM audio paths), and major Windows feature updates can require re-applying the microphone hook in Equalizer APO Configurator.
-
-## Use in OBS Studio (no Equalizer APO, no Admin)
-
-1. Copy `dist\vst\audioguard_vst.dll` and `dist\vst\ll\` into `C:\Program Files\VSTPlugins\`.
-2. In OBS Studio, right-click your Microphone source → **Filters** → **+** → **VST 2.x Plug-in** → choose `audioguard_vst`.

@@ -71,7 +71,7 @@ Recorded on Windows 11 x64, Intel Core i7-11800H, 16 GiB RAM, built-in Realtek m
 | Neural denoising | 48 kHz DeepFilterNet3 / DFN3-LL pulsed ONNX inference via `tract-onnx` | [filter.rs](src/filter.rs) · [forecast.rs](src/forecast.rs) |
 | Offline dictation &amp; desktop | Silero VAD, causal gain gate, Zipformer-Vi / Whisper via `sherpa-onnx`, F8 hotkey, floating preview, `SendInput` UTF-16 | [speech.rs](src/speech.rs) · [streaming_gate.rs](src/streaming_gate.rs) · [desktop.rs](src/desktop.rs) |
 | Diagnostics &amp; offline eval | WAV enhancement, DNS/VIVOS evaluation, WASAPI cross-correlation latency and cable probes | [eval.rs](src/eval.rs) · [latency.rs](src/latency.rs) |
-| Physical-mic VST2 plugin | Standalone 64-bit VST 2.4 DLL (`audioguard_vst.dll`, 0 allocs/hop, ~2.1 ms/hop) for Equalizer APO &amp; OBS Studio | [vst/README.md](vst/README.md) · [vst2.rs](vst/src/vst2.rs) |
+| Physical-mic VST2 &amp; Streamer Deck | Standalone 64-bit VST 2.4 DLL (`audioguard_vst.dll`, 0 allocs/hop, ~2.1 ms/hop), Win32 Mic Deck (`audioguard_deck.exe`, `Ctrl+Alt+N/S/M/A`), and 1-click installer for Equalizer APO &amp; OBS | [vst/README.md](vst/README.md) · [vst2.rs](vst/src/vst2.rs) · [audioguard_deck.rs](vst/src/bin/audioguard_deck.rs) |
 
 Live microphone audio stays in RAM and is never written to disk or sent over the network. Close `live` when not in a call (`CABLE Output` streams to any app reading it); use `--preview` before testing F8 dictation and avoid terminals or password fields.
 

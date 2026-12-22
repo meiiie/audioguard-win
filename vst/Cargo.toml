@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "AudioGuard-Win 64-bit VST2 plugin (DFN3-LL + HarmonicShield) for Equalizer APO and OBS Studio"
+description = "AudioGuard-Win 64-bit VST2 plugin (DFN3-LL + HarmonicShield) and Streamer Mic Deck for Equalizer APO and OBS Studio"
 
 [lib]
 name = "audioguard_vst"
@@ -16,10 +16,25 @@ crate-type = ["cdylib", "rlib"]
 name = "vst_bench"
 path = "src/bin/vst_bench.rs"
 
+[[bin]]
+name = "audioguard_deck"
+path = "src/bin/audioguard_deck.rs"
+
 [dependencies]
 audio-core = { path = "../core" }
 df = { package = "deep_filter", version = "=0.2.5" }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 opt-level = 3

@@ -162,7 +162,7 @@ def main():
         require("\0" not in text, f"Null byte found in {name}")
         require(
             not re.search(
-                r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|[A-Za-z]:[\\/]Users[\\/]|"
+                r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|[A-Za-z]:[\\/]Users[\\/](?!Public\b)|"
                 r"-----BEGIN [^-\n]*PRIVATE KEY|(?:gh[pousr]_|github_pat_|KGAT_)[A-Za-z0-9_]{16,}",
                 text,
             ),
