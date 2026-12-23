@@ -16,12 +16,20 @@ Control your physical microphone mid-call or mid-game without opening Equalizer 
 | `Ctrl+Alt+A` | Cycle Strength | `Max (100 dB)` → `Natural (20 dB)` → `Light (12 dB)` |
 
 Features:
-- **Native Win32 Luminous Obsidian Deck (`281 KB`):** pure-Rust anti-aliased 32-bit BGRA compositor with seamless Windows 11 dark DWM title bar, continuous-SDF luminous harmonic orb & dual Raw/Clean waveform responding live to VST telemetry, full keyboard navigation (`Tab`/`Space`/`Enter`/`Esc`), Windows reduced-motion respect (`SPI_GETCLIENTAREAANIMATION`), and exact Per-Monitor V2 DPI scaling (`AdjustWindowRectExForDpi`).
-- **System Tray + Per-Pixel Alpha Floating HUD:** dynamic glowing ring tray icon (sapphire = active, teal = speech, amber = bypass, crimson = muted) and per-pixel anti-aliased non-focus-stealing top-right HUD capsule (`UpdateLayeredWindow` + `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, auto-hides after 1.8 s when unmuted, stays pinned crimson while muted).
+- **Native Win32 Studio Calm Desktop (`308 KB`):** pure-Rust anti-aliased 32-bit BGRA compositor with seamless Windows 11 dark DWM title bar, first-run Welcome & guided live Setup checklist (`--welcome` / `--setup`), continuous-SDF acoustic orb & live dual waveform, hover tooltips, full keyboard navigation (`Tab`/`Space`/`Enter`/`Esc`), Windows reduced-motion respect (`SPI_GETCLIENTAREAANIMATION`), and exact Per-Monitor V2 DPI scaling (`AdjustWindowRectExForDpi`).
+- **System Tray + Per-Pixel Alpha Floating HUD:** dynamic glowing ring tray icon (sapphire = active, teal = voice, amber = paused, crimson = muted) and per-pixel anti-aliased non-focus-stealing top-right HUD capsule (`UpdateLayeredWindow` + `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, auto-hides after 1.8 s when unmuted, stays pinned crimson while muted).
 - **Macro CLI for Stream Deck / AutoHotkey / gaming mice:** run `audioguard_deck.exe --cmd <action>` (supports `toggle`, `on`, `off`, `mute`, `unmute`, `mute-toggle`, `mode [0|1|2]`, `att [max|natural|light]`, `mix <0..100>`, `status`).
 - **Cross-session IPC with zero Admin at runtime:** communicates via 32-byte CRC32-protected `C:\Users\Public\AudioGuard\live_state.bin` and `live_telemetry.bin` (Windows default ACLs grant both `NT AUTHORITY\INTERACTIVE` and `audiodg.exe`'s `NT AUTHORITY\LOCAL SERVICE` access).
 
-## Quick install (1-click installer & uninstaller)
+## Quick install (1-line PowerShell or 1-click `.cmd`)
+
+### Fastest install (1 line in PowerShell — downloads verified release, models, and launches Welcome setup)
+
+```powershell
+irm https://raw.githubusercontent.com/meiiie/audioguard-win/main/vst/quick_install.ps1 | iex
+```
+
+`quick_install.ps1` downloads the latest signed-checksum release archive from GitHub Releases, verifies `SHA256SUMS.txt` and all three MIT DeepFilterNet3-LL model hashes, installs the plugin automatically if Equalizer APO is detected, adds a Start Menu shortcut (`AudioGuard`), and opens the guided Welcome / Setup window.
 
 ### Option A — Filter your physical Windows microphone globally (Equalizer APO)
 
@@ -71,7 +79,7 @@ Recorded on Windows 11 x64 (Intel Core i7-11800H, 48 kHz, 480-sample / 10 ms hop
 
 | Check | Result |
 |---|---|
-| Binaries & imports | `audioguard_vst.dll` (`1.40 MB`) + `audioguard_deck.exe` (`281 KB`); Windows OS + UCRT/VCRUNTIME140 only (no `onnxruntime.dll` or `tract`) |
+| Binaries & imports | `audioguard_vst.dll` (`1.40 MB`) + `audioguard_deck.exe` (`308 KB`); Windows OS + UCRT/VCRUNTIME140 only (no `onnxruntime.dll` or `tract`) |
 | Hot-path heap allocations | `0` allocations per hop across all 3 modes including live Mute & Bypass transitions (`vst/tests/no_alloc.rs`) |
 | Click-free live transitions | `3/3` pass in `vst/tests/live_control.rs` (CRC corruption guard, 10 ms mute / 20 ms bypass crossfade `max_step < 0.08`, live IPC watcher + telemetry) |
 | 30,000 hops (5 min, Preset 0 `Univ`) | `mean 2.13 ms`, `p50 2.08 ms`, `p95 2.55 ms`, `p99 2.79 ms`, `max 4.46 ms`, `0 / 30,000` over 10 ms, `0` non-finite |

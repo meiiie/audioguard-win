@@ -1,6 +1,6 @@
-//! AudioGuard Mic Deck: native Win32 luminous obsidian control panel, system tray,
-//! global streamer hotkeys, per-pixel anti-aliased floating corner HUD, and macro CLI
-//! for `audioguard_vst.dll`.
+//! AudioGuard Desktop Control: native Win32 Studio Calm UI with Recordly-inspired
+//! first-run onboarding/setup checklist, continuous-SDF luminous acoustic waveform,
+//! global streamer hotkeys, per-pixel alpha floating HUD, and macro CLI.
 
 #![windows_subsystem = "windows"]
 
@@ -8,7 +8,7 @@ use audioguard_vst::ipc::{LiveControlState, LiveTelemetry, default_ipc_dir};
 use std::cell::RefCell;
 use std::f32::consts::TAU;
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -22,9 +22,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
     BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap, CreateCompatibleDC,
     CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
-    DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint,
-    FF_DONTCARE, GetDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ReleaseDC, SRCCOPY,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW,
+    EndPaint, FF_DONTCARE, GetDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+    ReleaseDC, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    Shell_NotifyIconW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
@@ -66,6 +66,7 @@ const HK_MUTE: i32 = 103;
 const HK_ATT: i32 = 104;
 
 const MENU_SHOW: usize = 2001;
+const MENU_SETUP: usize = 2004;
 const MENU_TOGGLE: usize = 2002;
 const MENU_MUTE: usize = 2003;
 const MENU_MODE_SPEECH: usize = 2010;
@@ -76,15 +77,16 @@ const MENU_ATT_NAT: usize = 2021;
 const MENU_ATT_LIGHT: usize = 2022;
 const MENU_QUIT: usize = 2099;
 
-const BASE_W: i32 = 420;
-const BASE_H: i32 = 640;
-const HUD_W: i32 = 304;
-const HUD_H: i32 = 48;
+// Compact above-the-fold desktop proportions (416x592 DIPs fits 14" laptops at 125%-150% DPI)
+const BASE_W: i32 = 416;
+const BASE_H: i32 = 592;
+const HUD_W: i32 = 276;
+const HUD_H: i32 = 44;
 
 const DECK_CLASS: &str = "AudioGuardMicDeckWindow";
 const HUD_CLASS: &str = "AudioGuardMicDeckHud";
+const EQ_APO_DOWNLOAD_URL: &str = "https://sourceforge.net/projects/equalizerapo/";
 
-// Midnight Obsidian & Bioluminescent Sapphire palette (WCAG AA >= 4.5:1 text, >= 3:1 controls)
 #[derive(Clone, Copy)]
 struct Rgb(u8, u8, u8);
 
@@ -94,40 +96,65 @@ impl Rgb {
     }
 }
 
-const BG_OBSIDIAN: Rgb = Rgb(4, 8, 18); // #040812
-const SURFACE_PILL: Rgb = Rgb(10, 17, 33); // #0A1121
-const SURFACE_HOVER: Rgb = Rgb(17, 29, 54); // #111D36
-const BORDER_HAIR: Rgb = Rgb(26, 42, 72); // #1A2A48
-const BORDER_SUBTLE: Rgb = Rgb(18, 30, 54); // #121E36
+// Restrained Studio Obsidian palette (WCAG AA >= 4.5:1 text, >= 3:1 UI boundaries)
+const BG_OBSIDIAN: Rgb = Rgb(6, 10, 20); // #060A14
+const SURFACE_TRACK: Rgb = Rgb(13, 21, 38); // #0D1526
+const SURFACE_HOVER: Rgb = Rgb(20, 32, 56); // #142038
+const SURFACE_SELECTED: Rgb = Rgb(24, 43, 77); // #182B4D
+const BORDER_QUIET: Rgb = Rgb(23, 36, 61); // #17243D
+const BORDER_DIVIDER: Rgb = Rgb(16, 26, 46); // #101A2E
 
-const INK_PRIMARY: Rgb = Rgb(244, 248, 255); // #F4F8FF (>17:1 on obsidian)
-const INK_SECONDARY: Rgb = Rgb(146, 166, 196); // #92A6C4 (~7.5:1 on obsidian)
-const INK_MUTED: Rgb = Rgb(118, 139, 170); // #768BAA (~5.4:1 on obsidian)
+const INK_PRIMARY: Rgb = Rgb(244, 248, 255); // #F4F8FF
+const INK_SECONDARY: Rgb = Rgb(154, 173, 201); // #9AADC9 (~7.9:1 on obsidian)
+const INK_MUTED: Rgb = Rgb(119, 140, 171); // #778CAB (~5.5:1 on obsidian)
 
+const PRIMARY_FILL: Rgb = Rgb(37, 99, 235); // #2563EB (single filled CTA)
+const PRIMARY_HOVER: Rgb = Rgb(59, 130, 246); // #3B82F6
 const SAPPHIRE_DEEP: Rgb = Rgb(29, 78, 216); // #1D4ED8
 const SAPPHIRE_MID: Rgb = Rgb(14, 165, 233); // #0EA5E9
 const SAPPHIRE_BRIGHT: Rgb = Rgb(56, 189, 248); // #38BDF8
 const SAPPHIRE_ICE: Rgb = Rgb(224, 244, 255); // #E0F4FF
-const SAPPHIRE_FILL: Rgb = Rgb(15, 36, 72); // #0F2448
 
 const TEAL_DEEP: Rgb = Rgb(13, 148, 136); // #0D9488
-const TEAL_BRIGHT: Rgb = Rgb(45, 212, 191); // #2DD4BF
-const TEAL_ICE: Rgb = Rgb(204, 251, 241); // #CCFBF1
+const TEAL_BRIGHT: Rgb = Rgb(52, 211, 153); // #34D399
+const TEAL_ICE: Rgb = Rgb(209, 250, 229); // #D1FAE5
 
 const AMBER_DEEP: Rgb = Rgb(180, 83, 9); // #B45309
 const AMBER_BRIGHT: Rgb = Rgb(251, 191, 36); // #FBBF24
 const AMBER_ICE: Rgb = Rgb(254, 243, 199); // #FEF3C7
-const AMBER_FILL: Rgb = Rgb(48, 26, 8); // #301A08
+const AMBER_FILL: Rgb = Rgb(46, 26, 8); // #2E1A08
 
+const CRIMSON_PRIMARY: Rgb = Rgb(220, 38, 38); // #DC2626
+const CRIMSON_HOVER: Rgb = Rgb(239, 68, 68); // #EF4444
 const CRIMSON_DEEP: Rgb = Rgb(185, 28, 28); // #B91C1C
 const CRIMSON_BRIGHT: Rgb = Rgb(248, 113, 113); // #F87171
 const CRIMSON_ICE: Rgb = Rgb(254, 226, 226); // #FEE2E2
-const CRIMSON_FILL: Rgb = Rgb(54, 13, 18); // #360D12
+const CRIMSON_FILL: Rgb = Rgb(52, 14, 20); // #340E14
 
 const FOCUS_RING: Rgb = Rgb(125, 211, 252); // #7DD3FC
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Welcome,
+    Setup,
+    Control,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum BtnId {
+    // Welcome view
+    WelcomeStart,
+    WelcomeSkip,
+    DotWelcome,
+    DotSetup,
+    // Setup view
+    SetupBack,
+    SetupRowModels,
+    SetupRowDriver,
+    SetupRowPlugin,
+    SetupDone,
+    // Control view
+    OpenSetup,
     ToggleFilter,
     ToggleMute,
     HideTray,
@@ -137,13 +164,10 @@ enum BtnId {
     AttMax,
     AttNat,
     AttLight,
-    Mix100,
-    Mix85,
-    Mix70,
     Quit,
 }
 
-const TAB_ORDER: &[BtnId] = &[
+const CONTROL_TAB_ORDER: &[BtnId] = &[
     BtnId::ToggleFilter,
     BtnId::ToggleMute,
     BtnId::HideTray,
@@ -153,10 +177,23 @@ const TAB_ORDER: &[BtnId] = &[
     BtnId::AttMax,
     BtnId::AttNat,
     BtnId::AttLight,
-    BtnId::Mix100,
-    BtnId::Mix85,
-    BtnId::Mix70,
+    BtnId::OpenSetup,
     BtnId::Quit,
+];
+
+const WELCOME_TAB_ORDER: &[BtnId] = &[
+    BtnId::WelcomeStart,
+    BtnId::WelcomeSkip,
+    BtnId::DotWelcome,
+    BtnId::DotSetup,
+];
+
+const SETUP_TAB_ORDER: &[BtnId] = &[
+    BtnId::SetupBack,
+    BtnId::SetupRowModels,
+    BtnId::SetupRowDriver,
+    BtnId::SetupRowPlugin,
+    BtnId::SetupDone,
 ];
 
 #[derive(Clone, Copy)]
@@ -165,10 +202,111 @@ struct HitRect {
     rect: RECT,
 }
 
+#[derive(Clone, Copy)]
+struct SystemStatus {
+    models_ready: bool,
+    eq_apo_installed: bool,
+    eq_apo_connected: bool,
+    obs_connected: bool,
+}
+
+impl SystemStatus {
+    fn probe(app_dir: &Path) -> Self {
+        let eq_base = Path::new(r"C:\Program Files\EqualizerAPO");
+        let eq_apo_installed = eq_base.is_dir();
+        let eq_apo_connected = eq_base
+            .join("VSTPlugins")
+            .join("audioguard_vst.dll")
+            .is_file()
+            && eq_base.join("config").join("audioguard.txt").is_file();
+        let obs_connected = Path::new(r"C:\Program Files\VSTPlugins\audioguard_vst.dll").is_file();
+        let models_ready = has_ll_models(&eq_base.join("VSTPlugins").join("ll"))
+            || has_ll_models(Path::new(r"C:\Program Files\VSTPlugins\ll"))
+            || has_ll_models(&app_dir.join("ll"))
+            || has_ll_models(&app_dir.join("ll_cache"))
+            || exe_dir().is_some_and(|d| {
+                has_ll_models(&d.join("ll")) || has_ll_models(&d.join("..\\..\\assets\\ll"))
+            });
+        Self {
+            models_ready,
+            eq_apo_installed,
+            eq_apo_connected,
+            obs_connected,
+        }
+    }
+
+    fn filter_connected(self) -> bool {
+        self.eq_apo_connected || self.obs_connected
+    }
+
+    fn all_ready(self) -> bool {
+        self.models_ready && self.filter_connected()
+    }
+}
+
+fn has_ll_models(dir: &Path) -> bool {
+    dir.join("enc.onnx").is_file()
+        && dir.join("erb_dec.onnx").is_file()
+        && dir.join("df_dec.onnx").is_file()
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+fn default_app_dir() -> PathBuf {
+    if let Ok(over) = std::env::var("AUDIOGUARD_APP_DIR")
+        && !over.trim().is_empty()
+    {
+        return PathBuf::from(over);
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.trim().is_empty()
+    {
+        return PathBuf::from(local).join("AudioGuard");
+    }
+    PathBuf::from(".")
+}
+
+fn welcome_stamp_path(app_dir: &Path) -> PathBuf {
+    app_dir.join("welcome.done")
+}
+
+fn find_installer_script(app_dir: &Path) -> Option<PathBuf> {
+    let mut cands = vec![app_dir.join("install_vst.ps1")];
+    if let Some(ed) = exe_dir() {
+        cands.push(ed.join("install_vst.ps1"));
+        cands.push(ed.join("..\\..\\vst\\install_vst.ps1"));
+    }
+    cands.into_iter().find(|p| p.is_file())
+}
+
+fn open_shell_target(hwnd: HWND, verb: &str, file: &str, params: Option<&str>) {
+    let v = wide(verb);
+    let f = wide(file);
+    let p = params.map(wide);
+    unsafe {
+        ShellExecuteW(
+            hwnd,
+            v.as_ptr(),
+            f.as_ptr(),
+            p.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            ptr::null(),
+            SW_SHOW,
+        );
+    }
+}
+
 struct DeckApp {
     ipc_dir: PathBuf,
+    app_dir: PathBuf,
+    view: View,
     state: LiveControlState,
     telem: Option<LiveTelemetry>,
+    sys: SystemStatus,
+    setup_feedback: Option<String>,
     in_vu: f32,
     out_vu: f32,
     anim_phase: f32,
@@ -181,8 +319,6 @@ struct DeckApp {
     tray_color_key: u8,
     hover_btn: Option<BtnId>,
     focus_btn: Option<BtnId>,
-    eq_apo_installed: bool,
-    eq_apo_dll_installed: bool,
     dpi: u32,
     hits: Vec<HitRect>,
 }
@@ -200,13 +336,6 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn scale(v: i32, dpi: u32) -> i32 {
     (v * dpi as i32 + 48) / 96
-}
-
-fn detect_eq_apo() -> (bool, bool) {
-    let base = Path::new(r"C:\Program Files\EqualizerAPO");
-    let installed = base.is_dir();
-    let dll = base.join("VSTPlugins").join("audioguard_vst.dll").is_file();
-    (installed, dll)
 }
 
 fn query_reduced_motion() -> bool {
@@ -230,16 +359,50 @@ fn peak_to_norm(peak: f32) -> f32 {
     ((db + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
-fn peak_to_db_str(peak: f32) -> String {
+fn peak_to_db(peak: f32) -> f32 {
     if peak <= 1e-4 {
-        "-inf dB".into()
+        -96.0
     } else {
-        format!("{:.0} dB", 20.0 * peak.log10())
+        20.0 * peak.log10()
+    }
+}
+
+fn tooltip_for(btn: BtnId, state: LiveControlState) -> &'static str {
+    match btn {
+        BtnId::ToggleMute => {
+            if state.muted {
+                "Unmute microphone (Ctrl+Alt+M)"
+            } else {
+                "Mute microphone everywhere (Ctrl+Alt+M)"
+            }
+        }
+        BtnId::ToggleFilter => {
+            if state.enabled {
+                "Pause noise removal to hear your raw mic (Ctrl+Alt+N)"
+            } else {
+                "Resume real-time noise removal (Ctrl+Alt+N)"
+            }
+        }
+        BtnId::HideTray => "Keep running in the taskbar tray (Esc)",
+        BtnId::ModeSpeech => "Strongest background noise removal for calls (Ctrl+Alt+S)",
+        BtnId::ModeUniv => "Protects speaking and singing naturally (Ctrl+Alt+S)",
+        BtnId::ModeSing => "Preserves held vocal notes and harmonics (Ctrl+Alt+S)",
+        BtnId::AttMax => "Maximum background noise removal (Ctrl+Alt+A)",
+        BtnId::AttNat => "Removes up to 20 dB while keeping natural room tone (Ctrl+Alt+A)",
+        BtnId::AttLight => "Gentle 12 dB noise reduction for quiet rooms (Ctrl+Alt+A)",
+        BtnId::OpenSetup => "Check microphone driver, model, and plugin status",
+        BtnId::Quit => "Close AudioGuard and stop global hotkeys",
+        BtnId::WelcomeStart => "Verify driver, noise model, and microphone filter",
+        BtnId::WelcomeSkip => "Go straight to live microphone controls",
+        BtnId::SetupRowModels => "Download verified 3.6 MB noise suppression model",
+        BtnId::SetupRowDriver => "Opens the official Equalizer APO download page",
+        BtnId::SetupRowPlugin => "Install AudioGuard plugin cleanly with one click",
+        BtnId::SetupDone | BtnId::SetupBack | BtnId::DotWelcome | BtnId::DotSetup => "",
     }
 }
 
 // ============================================================================
-// Pure-Rust Anti-Aliased 32-bit BGRA Luminous Graphics Surface
+// Pure-Rust Anti-Aliased 32-bit BGRA Surface + Continuous SDF Liquid Light
 // ============================================================================
 
 struct Surface<'a> {
@@ -283,8 +446,7 @@ fn dist_point_seg(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
 
 impl<'a> Surface<'a> {
     fn clear(&mut self, c: Rgb, alpha: u8) {
-        let p = pack_bgra(c.0, c.1, c.2, alpha);
-        self.px.fill(p);
+        self.px.fill(pack_bgra(c.0, c.1, c.2, alpha));
     }
 
     #[inline]
@@ -299,10 +461,12 @@ impl<'a> Surface<'a> {
         let dg = ((dst >> 8) & 0xFF) as f32;
         let db = (dst & 0xFF) as f32;
         let inv = 1.0 - a;
-        let nr = clamp_u8(dr * inv + c.0 as f32 * a);
-        let ng = clamp_u8(dg * inv + c.1 as f32 * a);
-        let nb = clamp_u8(db * inv + c.2 as f32 * a);
-        self.px[idx] = pack_bgra(nr, ng, nb, 0xFF);
+        self.px[idx] = pack_bgra(
+            clamp_u8(dr * inv + c.0 as f32 * a),
+            clamp_u8(dg * inv + c.1 as f32 * a),
+            clamp_u8(db * inv + c.2 as f32 * a),
+            0xFF,
+        );
     }
 
     #[inline]
@@ -315,10 +479,12 @@ impl<'a> Surface<'a> {
         let dr = ((dst >> 16) & 0xFF) as f32;
         let dg = ((dst >> 8) & 0xFF) as f32;
         let db = (dst & 0xFF) as f32;
-        let nr = clamp_u8(dr + c.0 as f32 * a);
-        let ng = clamp_u8(dg + c.1 as f32 * a);
-        let nb = clamp_u8(db + c.2 as f32 * a);
-        self.px[idx] = pack_bgra(nr, ng, nb, 0xFF);
+        self.px[idx] = pack_bgra(
+            clamp_u8(dr + c.0 as f32 * a),
+            clamp_u8(dg + c.1 as f32 * a),
+            clamp_u8(db + c.2 as f32 * a),
+            0xFF,
+        );
     }
 
     fn radial_glow(&mut self, cx: f32, cy: f32, radius: f32, c: Rgb, peak_a: f32, power: f32) {
@@ -334,8 +500,7 @@ impl<'a> Surface<'a> {
                 let dx = (x as f32 + 0.5 - cx) * inv_r;
                 let d2 = dx * dx + dy2;
                 if d2 < 1.0 {
-                    let fall = (1.0 - d2.sqrt()).powf(power);
-                    self.add_px(x, y, c, peak_a * fall);
+                    self.add_px(x, y, c, peak_a * (1.0 - d2.sqrt()).powf(power));
                 }
             }
         }
@@ -350,8 +515,7 @@ impl<'a> Surface<'a> {
             let dy = y as f32 + 0.5 - cy;
             for x in x0..=x1 {
                 let dx = x as f32 + 0.5 - cx;
-                let d = (dx * dx + dy * dy).sqrt() - radius;
-                let cov = (0.5 - d).clamp(0.0, 1.0);
+                let cov = (0.5 - ((dx * dx + dy * dy).sqrt() - radius)).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     self.blend_px(x, y, c, cov * alpha);
                 }
@@ -379,7 +543,6 @@ impl<'a> Surface<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn round_rect(
         &mut self,
         r: RECT,
@@ -420,22 +583,6 @@ impl<'a> Surface<'a> {
         }
     }
 
-    /// Smooth top-edge specular rim inside a rounded surface (gives quiet obsidian glass depth).
-    fn top_specular_rim(&mut self, r: RECT, radius: f32, c: Rgb, alpha: f32) {
-        let x_start = (r.left as f32 + radius * 0.7).ceil() as i32;
-        let x_end = (r.right as f32 - radius * 0.7).floor() as i32;
-        let y = r.top;
-        if x_end <= x_start || y < 0 || y >= self.h {
-            return;
-        }
-        let span = (x_end - x_start) as f32;
-        for x in x_start..=x_end {
-            let t = (x - x_start) as f32 / span;
-            let env = (t * std::f32::consts::PI).sin();
-            self.add_px(x, y, c, alpha * env);
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn stroke_seg(
         &mut self,
@@ -447,7 +594,6 @@ impl<'a> Surface<'a> {
         soft: f32,
         c: Rgb,
         alpha: f32,
-        additive: bool,
     ) {
         let pad = half_w + soft + 1.0;
         let min_x = (x0.min(x1) - pad).floor().max(0.0) as i32;
@@ -467,11 +613,7 @@ impl<'a> Surface<'a> {
                         let t = 1.0 - (d - half_w) * inv_soft;
                         t * t * (3.0 - 2.0 * t)
                     };
-                    if additive {
-                        self.add_px(x, y, c, cov * alpha);
-                    } else {
-                        self.blend_px(x, y, c, cov * alpha);
-                    }
+                    self.blend_px(x, y, c, cov * alpha);
                 }
             }
         }
@@ -481,175 +623,12 @@ impl<'a> Surface<'a> {
         if y < 0 || y >= self.h {
             return;
         }
-        let a = x0.max(0);
-        let b = x1.min(self.w - 1);
-        for x in a..=b {
+        for x in x0.max(0)..=x1.min(self.w - 1) {
             self.blend_px(x, y, c, alpha);
         }
     }
 }
 
-// ============================================================================
-// Vector Icons & Bioluminescent Acoustic Harmonic Orb
-// ============================================================================
-
-fn draw_icon_mic(surf: &mut Surface<'_>, cx: f32, cy: f32, s: f32, color: Rgb, muted: bool) {
-    // Condenser mic capsule (rounded pill)
-    let cap = RECT {
-        left: (cx - 4.4 * s).round() as i32,
-        top: (cy - 11.5 * s).round() as i32,
-        right: (cx + 4.4 * s).round() as i32,
-        bottom: (cy + 1.5 * s).round() as i32,
-    };
-    surf.round_rect(cap, 4.4 * s, Some((color, 0.96)), None);
-
-    // U-cradle arc (180 degrees underneath capsule)
-    let arc_r = 8.2 * s;
-    let arc_cy = cy - 2.0 * s;
-    let steps = 22;
-    let stroke_hw = 1.05 * s;
-    for i in 0..steps {
-        let a0 = std::f32::consts::PI * (i as f32 / steps as f32);
-        let a1 = std::f32::consts::PI * ((i + 1) as f32 / steps as f32);
-        surf.stroke_seg(
-            cx + arc_r * a0.cos(),
-            arc_cy + arc_r * a0.sin(),
-            cx + arc_r * a1.cos(),
-            arc_cy + arc_r * a1.sin(),
-            stroke_hw,
-            0.9,
-            color,
-            0.95,
-            false,
-        );
-    }
-    // Stem + base
-    surf.stroke_seg(
-        cx,
-        arc_cy + arc_r,
-        cx,
-        cy + 10.6 * s,
-        stroke_hw,
-        0.9,
-        color,
-        0.95,
-        false,
-    );
-    surf.stroke_seg(
-        cx - 5.2 * s,
-        cy + 10.6 * s,
-        cx + 5.2 * s,
-        cy + 10.6 * s,
-        stroke_hw,
-        0.9,
-        color,
-        0.95,
-        false,
-    );
-
-    if muted {
-        // Dark cutout behind slash for unmistakable muted silhouette
-        surf.stroke_seg(
-            cx - 10.5 * s,
-            cy - 10.5 * s,
-            cx + 10.5 * s,
-            cy + 10.5 * s,
-            2.3 * s,
-            1.0,
-            CRIMSON_FILL,
-            0.95,
-            false,
-        );
-        surf.stroke_seg(
-            cx - 10.5 * s,
-            cy - 10.5 * s,
-            cx + 10.5 * s,
-            cy + 10.5 * s,
-            1.15 * s,
-            0.9,
-            CRIMSON_ICE,
-            0.98,
-            false,
-        );
-    }
-}
-
-fn draw_icon_wave(surf: &mut Surface<'_>, cx: f32, cy: f32, s: f32, color: Rgb, active: bool) {
-    let heights = [4.0f32, 8.5, 11.5, 7.5, 4.5];
-    let pitch = 4.2 * s;
-    let hw = 1.05 * s;
-    for (i, &h) in heights.iter().enumerate() {
-        let x = cx + (i as f32 - 2.0) * pitch;
-        let hh = h * s * if active { 1.0 } else { 0.72 };
-        surf.stroke_seg(x, cy - hh, x, cy + hh, hw, 0.9, color, 0.95, false);
-    }
-    if !active {
-        surf.stroke_seg(
-            cx - 9.5 * s,
-            cy + 8.5 * s,
-            cx + 9.5 * s,
-            cy - 8.5 * s,
-            1.1 * s,
-            0.9,
-            AMBER_ICE,
-            0.92,
-            false,
-        );
-    }
-}
-
-fn draw_icon_tray(surf: &mut Surface<'_>, cx: f32, cy: f32, s: f32, color: Rgb) {
-    let hw = 1.0 * s;
-    // Down chevron into dock line
-    surf.stroke_seg(
-        cx,
-        cy - 7.5 * s,
-        cx,
-        cy + 2.2 * s,
-        hw,
-        0.9,
-        color,
-        0.92,
-        false,
-    );
-    surf.stroke_seg(
-        cx - 4.8 * s,
-        cy - 2.2 * s,
-        cx,
-        cy + 2.8 * s,
-        hw,
-        0.9,
-        color,
-        0.92,
-        false,
-    );
-    surf.stroke_seg(
-        cx + 4.8 * s,
-        cy - 2.2 * s,
-        cx,
-        cy + 2.8 * s,
-        hw,
-        0.9,
-        color,
-        0.92,
-        false,
-    );
-    surf.stroke_seg(
-        cx - 7.5 * s,
-        cy + 7.2 * s,
-        cx + 7.5 * s,
-        cy + 7.2 * s,
-        hw,
-        0.9,
-        color,
-        0.92,
-        false,
-    );
-}
-
-/// Rasterize a closed or open polyline into a continuous scalar min-distance field (`box_w x box_h`),
-/// eliminating vertex-overlap beading completely so multi-pass optical bloom renders like a GPU shader.
-#[allow(clippy::too_many_arguments)]
 fn rasterize_polyline_sdf(
     pts: &[(f32, f32)],
     box_x0: i32,
@@ -683,17 +662,181 @@ fn rasterize_polyline_sdf(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_harmonic_orb(
+// ============================================================================
+// Vector Icons & Continuous-SDF Acoustic Anchor
+// ============================================================================
+
+fn draw_icon_mic(
     surf: &mut Surface<'_>,
     cx: f32,
     cy: f32,
     s: f32,
+    color: Rgb,
+    cut: Rgb,
+    muted: bool,
+) {
+    let cap = RECT {
+        left: (cx - 4.2 * s).round() as i32,
+        top: (cy - 11.0 * s).round() as i32,
+        right: (cx + 4.2 * s).round() as i32,
+        bottom: (cy + 1.4 * s).round() as i32,
+    };
+    surf.round_rect(cap, 4.2 * s, Some((color, 0.98)), None);
+
+    let arc_r = 7.8 * s;
+    let arc_cy = cy - 1.8 * s;
+    let steps = 20;
+    let hw = 1.0 * s;
+    for i in 0..steps {
+        let a0 = std::f32::consts::PI * (i as f32 / steps as f32);
+        let a1 = std::f32::consts::PI * ((i + 1) as f32 / steps as f32);
+        surf.stroke_seg(
+            cx + arc_r * a0.cos(),
+            arc_cy + arc_r * a0.sin(),
+            cx + arc_r * a1.cos(),
+            arc_cy + arc_r * a1.sin(),
+            hw,
+            0.9,
+            color,
+            0.96,
+        );
+    }
+    surf.stroke_seg(cx, arc_cy + arc_r, cx, cy + 10.2 * s, hw, 0.9, color, 0.96);
+    surf.stroke_seg(
+        cx - 4.8 * s,
+        cy + 10.2 * s,
+        cx + 4.8 * s,
+        cy + 10.2 * s,
+        hw,
+        0.9,
+        color,
+        0.96,
+    );
+
+    if muted {
+        surf.stroke_seg(
+            cx - 10.0 * s,
+            cy - 10.0 * s,
+            cx + 10.0 * s,
+            cy + 10.0 * s,
+            2.2 * s,
+            1.0,
+            cut,
+            0.96,
+        );
+        surf.stroke_seg(
+            cx - 10.0 * s,
+            cy - 10.0 * s,
+            cx + 10.0 * s,
+            cy + 10.0 * s,
+            1.1 * s,
+            0.9,
+            color,
+            0.98,
+        );
+    }
+}
+
+fn draw_icon_wave(surf: &mut Surface<'_>, cx: f32, cy: f32, s: f32, color: Rgb, active: bool) {
+    let heights = [3.8f32, 8.0, 10.8, 7.2, 4.2];
+    let pitch = 4.0 * s;
+    let hw = 1.0 * s;
+    for (i, &h) in heights.iter().enumerate() {
+        let x = cx + (i as f32 - 2.0) * pitch;
+        let hh = h * s * if active { 1.0 } else { 0.72 };
+        surf.stroke_seg(x, cy - hh, x, cy + hh, hw, 0.9, color, 0.94);
+    }
+    if !active {
+        surf.stroke_seg(
+            cx - 9.0 * s,
+            cy + 8.0 * s,
+            cx + 9.0 * s,
+            cy - 8.0 * s,
+            1.1 * s,
+            0.9,
+            AMBER_ICE,
+            0.94,
+        );
+    }
+}
+
+fn draw_icon_tray(surf: &mut Surface<'_>, cx: f32, cy: f32, s: f32, color: Rgb) {
+    let hw = 1.0 * s;
+    surf.stroke_seg(cx, cy - 7.0 * s, cx, cy + 2.0 * s, hw, 0.9, color, 0.92);
+    surf.stroke_seg(
+        cx - 4.5 * s,
+        cy - 2.0 * s,
+        cx,
+        cy + 2.6 * s,
+        hw,
+        0.9,
+        color,
+        0.92,
+    );
+    surf.stroke_seg(
+        cx + 4.5 * s,
+        cy - 2.0 * s,
+        cx,
+        cy + 2.6 * s,
+        hw,
+        0.9,
+        color,
+        0.92,
+    );
+    surf.stroke_seg(
+        cx - 7.0 * s,
+        cy + 6.8 * s,
+        cx + 7.0 * s,
+        cy + 6.8 * s,
+        hw,
+        0.9,
+        color,
+        0.92,
+    );
+}
+
+fn draw_icon_check(surf: &mut Surface<'_>, cx: f32, cy: f32, s: f32, color: Rgb) {
+    let hw = 1.15 * s;
+    surf.stroke_seg(
+        cx - 4.5 * s,
+        cy + 0.2 * s,
+        cx - 1.2 * s,
+        cy + 3.6 * s,
+        hw,
+        0.85,
+        color,
+        0.98,
+    );
+    surf.stroke_seg(
+        cx - 1.2 * s,
+        cy + 3.6 * s,
+        cx + 5.2 * s,
+        cy - 3.6 * s,
+        hw,
+        0.85,
+        color,
+        0.98,
+    );
+}
+
+fn draw_icon_circle_dot(surf: &mut Surface<'_>, cx: f32, cy: f32, s: f32, color: Rgb) {
+    surf.stroke_circle(cx, cy, 8.5 * s, 1.35 * s, color, 0.85);
+    surf.fill_circle(cx, cy, 2.5 * s, color, 0.92);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_acoustic_orb(
+    surf: &mut Surface<'_>,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    base_r: f32,
     phase: f32,
     in_vu: f32,
     out_vu: f32,
     state: LiveControlState,
     live: bool,
+    with_ribbon: bool,
 ) {
     let (deep, mid, bright, ice) = if state.muted {
         (CRIMSON_DEEP, CRIMSON_DEEP, CRIMSON_BRIGHT, CRIMSON_ICE)
@@ -706,38 +849,25 @@ fn draw_harmonic_orb(
     };
 
     let energy = if state.muted {
-        0.06
+        0.05
     } else if live {
         (0.28 + in_vu * 0.72).clamp(0.24, 1.0)
     } else {
-        0.34
+        0.32
     };
     let clean_energy = if state.muted {
-        0.03
+        0.02
     } else if live {
         (0.18 + out_vu * 0.75).clamp(0.16, 1.0)
     } else {
-        0.24
+        0.22
     };
 
-    // 1. Soft radial atmospheric depth directly on obsidian canvas (no enclosing box)
-    surf.radial_glow(cx, cy, 146.0 * s, deep, 0.24 + 0.14 * energy, 2.2);
-    surf.radial_glow(
-        cx + 14.0 * s,
-        cy - 12.0 * s,
-        94.0 * s,
-        mid,
-        0.13 + 0.10 * clean_energy,
-        2.4,
-    );
+    // Restrained ambient depth directly behind the acoustic anchor
+    surf.radial_glow(cx, cy, base_r * 1.9, deep, 0.16 + 0.10 * energy, 2.3);
 
-    // Subtle dark obsidian acoustic core disc so center label/icon reads with >= 10:1 contrast
-    surf.fill_circle(cx, cy, 52.0 * s, BG_OBSIDIAN, 0.62);
-
-    // 2. Three interwoven silky liquid-light harmonic loops via exact continuous SDF
     const SEGS: usize = 160;
-    let base_r = 72.0 * s;
-    let halo_r = 12.5 * s;
+    let halo_r = 10.5 * s;
     let box_pad = (base_r * 1.38 + halo_r).ceil() as i32;
     let bx0 = (cx.floor() as i32 - box_pad).max(0);
     let by0 = (cy.floor() as i32 - box_pad).max(0);
@@ -749,39 +879,38 @@ fn draw_harmonic_orb(
 
     let strand_cfgs: [(f32, f32, f32, f32, f32, f32); 3] = if state.muted {
         [
-            (0.97, 2.6, 1.1, 0.0, 0.72, 0.90),
-            (0.89, 1.8, 1.2, 2.1, 0.48, 0.65),
-            (1.04, 2.2, 0.9, 4.2, 0.36, 0.55),
+            (0.98, 2.0, 0.9, 0.0, 0.70, 0.85),
+            (0.90, 1.4, 0.8, 2.1, 0.45, 0.60),
+            (1.04, 1.8, 0.7, 4.2, 0.32, 0.50),
         ]
     } else {
         [
-            (1.02, 10.8 * energy, 4.8 * energy, 0.0, 1.00, 1.00),
-            (0.93, 8.6 * energy, 5.8 * clean_energy, 2.09, 0.84, 0.85),
-            (1.09, 7.2 * energy, 4.2 * energy, 4.18, 0.62, 0.70),
+            (1.02, 9.5 * energy, 4.2 * energy, 0.0, 0.95, 0.95),
+            (0.93, 7.8 * energy, 5.2 * clean_energy, 2.09, 0.78, 0.80),
+            (1.08, 6.2 * energy, 3.8 * energy, 4.18, 0.56, 0.65),
         ]
     };
 
     let mut pts = [(0.0f32, 0.0f32); SEGS + 1];
     for (si, &(r_mul, a2, a3, off, intensity, core_mul)) in strand_cfgs.iter().enumerate() {
         let dir = if si % 2 == 0 { 1.0 } else { -1.0 };
-        let t = phase * (0.75 + 0.22 * si as f32) * dir + off;
+        let t = phase * (0.72 + 0.20 * si as f32) * dir + off;
         let l5 = if state.mode == 2 && !state.muted {
-            3.0 * energy
+            2.6 * energy
         } else {
-            1.3 * energy
+            1.1 * energy
         };
         for (i, pt) in pts.iter_mut().enumerate() {
             let th = TAU * (i as f32 / SEGS as f32);
             let wobble = a2 * s * (2.0 * th + t).sin()
-                + a3 * s * (3.0 * th - t * 1.35 + off).cos()
+                + a3 * s * (3.0 * th - t * 1.3 + off).cos()
                 + l5 * s * (5.0 * th + t * 0.8).sin();
             let rad = base_r * r_mul + wobble;
-            *pt = (cx + rad * 1.05 * th.cos(), cy + rad * 0.95 * th.sin());
+            *pt = (cx + rad * 1.04 * th.cos(), cy + rad * 0.96 * th.sin());
         }
 
         rasterize_polyline_sdf(&pts, bx0, by0, bw, bh, halo_r, &mut dist);
 
-        // Single-pass continuous optical bloom per pixel (zero beading!)
         for ly in 0..bh {
             let y = by0 + ly;
             let row = (ly * bw) as usize;
@@ -791,47 +920,49 @@ fn draw_harmonic_orb(
                     continue;
                 }
                 let x = bx0 + lx;
-                let u_halo = (1.0 - d / halo_r).max(0.0);
-                let a_halo = u_halo * u_halo * u_halo * 0.34 * intensity;
-                if a_halo > 0.003 {
-                    surf.add_px(x, y, deep, a_halo);
+                let u_h = (1.0 - d / halo_r).max(0.0);
+                let ah = u_h * u_h * u_h * 0.28 * intensity;
+                if ah > 0.003 {
+                    surf.add_px(x, y, deep, ah);
                 }
-                let body_r = 4.6 * s;
-                if d < body_r {
-                    let u = 1.0 - d / body_r;
-                    surf.add_px(x, y, mid, u * u * 0.56 * intensity);
+                let br = 4.0 * s;
+                if d < br {
+                    let u = 1.0 - d / br;
+                    surf.add_px(x, y, mid, u * u * 0.50 * intensity);
                 }
-                let crown_r = 2.0 * s;
-                if d < crown_r {
-                    let u = 1.0 - d / crown_r;
-                    let sm = u * u * (3.0 - 2.0 * u);
-                    surf.add_px(x, y, bright, sm * 0.85 * intensity);
+                let cr = 1.85 * s;
+                if d < cr {
+                    let u = 1.0 - d / cr;
+                    surf.add_px(x, y, bright, u * u * (3.0 - 2.0 * u) * 0.80 * intensity);
                 }
-                let core_r = 0.95 * s;
-                if d < core_r && core_mul > 0.65 {
-                    let u = 1.0 - d / core_r;
-                    surf.add_px(x, y, ice, u * 0.72 * core_mul);
+                let ir = 0.85 * s;
+                if d < ir && core_mul > 0.65 {
+                    let u = 1.0 - d / ir;
+                    surf.add_px(x, y, ice, u * 0.64 * core_mul);
                 }
             }
         }
     }
 
-    // 3. Continuous dual horizontal acoustic ribbon below orb (Raw ghost vs Clean luminous)
-    let wave_y = cy + 104.0 * s;
-    let wave_x0 = cx - 154.0 * s;
-    let wave_w = 308.0 * s;
+    if !with_ribbon {
+        return;
+    }
+
+    let wave_y = cy + base_r + 28.0 * s;
+    let wave_x0 = cx - 148.0 * s;
+    let wave_w = 296.0 * s;
     const WSEGS: usize = 96;
     let raw_amp = if live {
-        (2.8 + in_vu * 13.5) * s
+        (2.6 + in_vu * 12.0) * s
     } else {
-        3.4 * s
+        2.8 * s
     };
     let clean_amp = if state.muted {
-        0.35 * s
+        0.3 * s
     } else if live {
-        (1.8 + out_vu * 11.5) * s
+        (1.6 + out_vu * 10.5) * s
     } else {
-        2.2 * s
+        1.8 * s
     };
 
     let mut raw_pts = [(0.0f32, 0.0f32); WSEGS + 1];
@@ -858,7 +989,7 @@ fn draw_harmonic_orb(
         );
     }
 
-    let w_halo = 6.5 * s;
+    let w_halo = 5.5 * s;
     let wy0 = (wave_y - raw_amp.max(clean_amp) - w_halo - 2.0)
         .floor()
         .max(0.0) as i32;
@@ -871,15 +1002,15 @@ fn draw_harmonic_orb(
     let wbh = (wy1 - wy0 + 1).max(1);
     let mut wdist = vec![0.0f32; (wbw * wbh) as usize];
 
-    rasterize_polyline_sdf(&raw_pts, wx0, wy0, wbw, wbh, 3.0 * s, &mut wdist);
+    rasterize_polyline_sdf(&raw_pts, wx0, wy0, wbw, wbh, 2.5 * s, &mut wdist);
     for ly in 0..wbh {
         let y = wy0 + ly;
         let row = (ly * wbw) as usize;
         for lx in 0..wbw {
             let d = wdist[row + lx as usize];
-            if d < 1.8 * s {
-                let u = 1.0 - d / (1.8 * s);
-                surf.blend_px(wx0 + lx, y, INK_MUTED, u * u * 0.42);
+            if d < 1.6 * s {
+                let u = 1.0 - d / (1.6 * s);
+                surf.blend_px(wx0 + lx, y, INK_MUTED, u * u * 0.36);
             }
         }
     }
@@ -895,23 +1026,23 @@ fn draw_harmonic_orb(
             }
             let x = wx0 + lx;
             let uh = 1.0 - d / w_halo;
-            surf.add_px(x, y, mid, uh * uh * uh * 0.45);
-            let cr = 1.75 * s;
+            surf.add_px(x, y, mid, uh * uh * uh * 0.38);
+            let cr = 1.65 * s;
             if d < cr {
                 let u = 1.0 - d / cr;
-                surf.add_px(x, y, bright, u * u * (3.0 - 2.0 * u) * 0.90);
+                surf.add_px(x, y, bright, u * u * (3.0 - 2.0 * u) * 0.88);
             }
-            let ir = 0.85 * s;
+            let ir = 0.8 * s;
             if d < ir {
                 let u = 1.0 - d / ir;
-                surf.add_px(x, y, ice, u * 0.68);
+                surf.add_px(x, y, ice, u * 0.60);
             }
         }
     }
 }
 
 // ============================================================================
-// Anti-Aliased App & System Tray Icon (Luminous Sapphire / Status Ring)
+// Anti-Aliased App & System Tray Icon
 // ============================================================================
 
 fn create_status_icon(r: u8, g: u8, b: u8) -> HICON {
@@ -950,15 +1081,15 @@ fn create_status_icon(r: u8, g: u8, b: u8) -> HICON {
                     let idx = (y * SZ + x) as usize;
                     let outer_cov = (14.6 - d).clamp(0.0, 1.0);
                     if outer_cov > 0.0 {
-                        // Deep obsidian disc + luminous glowing status ring + center core dot
                         let ring = (1.0 - ((d - 10.6).abs() / 2.2)).clamp(0.0, 1.0);
-                        let core = (4.6 - d).clamp(0.0, 1.0);
+                        let core = (4.5 - d).clamp(0.0, 1.0);
                         let glow = (ring * 0.95 + core * 0.85).min(1.0);
-                        let pr = clamp_u8(BG_OBSIDIAN.0 as f32 * (1.0 - glow) + r as f32 * glow);
-                        let pg = clamp_u8(BG_OBSIDIAN.1 as f32 * (1.0 - glow) + g as f32 * glow);
-                        let pb = clamp_u8(BG_OBSIDIAN.2 as f32 * (1.0 - glow) + b as f32 * glow);
-                        let pa = clamp_u8(outer_cov * 255.0);
-                        px[idx] = pack_bgra(pr, pg, pb, pa);
+                        px[idx] = pack_bgra(
+                            clamp_u8(BG_OBSIDIAN.0 as f32 * (1.0 - glow) + r as f32 * glow),
+                            clamp_u8(BG_OBSIDIAN.1 as f32 * (1.0 - glow) + g as f32 * glow),
+                            clamp_u8(BG_OBSIDIAN.2 as f32 * (1.0 - glow) + b as f32 * glow),
+                            clamp_u8(outer_cov * 255.0),
+                        );
                     } else {
                         px[idx] = 0;
                     }
@@ -984,22 +1115,32 @@ fn create_status_icon(r: u8, g: u8, b: u8) -> HICON {
 }
 
 // ============================================================================
-// App State, Telemetry, Tray & Hotkeys
+// App State, Onboarding Stamp, Live System Check & Hotkeys
 // ============================================================================
 
 impl DeckApp {
-    fn new(ipc_dir: PathBuf) -> Self {
+    fn new(ipc_dir: PathBuf, app_dir: PathBuf, initial_view: Option<View>) -> Self {
         let state = LiveControlState::read_from(&ipc_dir).unwrap_or_default();
         let _ = state.write_to(&ipc_dir);
-        let (eq_apo_installed, eq_apo_dll_installed) = detect_eq_apo();
+        let sys = SystemStatus::probe(&app_dir);
         let telem = LiveTelemetry::read_from(&ipc_dir);
+        let seen_welcome = welcome_stamp_path(&app_dir).is_file();
+        let view = initial_view.unwrap_or(if !seen_welcome {
+            View::Welcome
+        } else {
+            View::Control
+        });
         Self {
             ipc_dir,
+            app_dir,
+            view,
             state,
             telem,
+            sys,
+            setup_feedback: None,
             in_vu: 0.0,
             out_vu: 0.0,
-            anim_phase: 0.6,
+            anim_phase: 0.75,
             poll_ticks: 0,
             reduced_motion: query_reduced_motion(),
             main_hwnd: ptr::null_mut(),
@@ -1009,8 +1150,6 @@ impl DeckApp {
             tray_color_key: 255,
             hover_btn: None,
             focus_btn: None,
-            eq_apo_installed,
-            eq_apo_dll_installed,
             dpi: 96,
             hits: Vec::with_capacity(16),
         }
@@ -1018,6 +1157,46 @@ impl DeckApp {
 
     fn is_live(&self) -> bool {
         self.telem.is_some_and(LiveTelemetry::is_fresh)
+    }
+
+    fn mark_welcome_done(&self) {
+        let _ = fs::create_dir_all(&self.app_dir);
+        let _ = fs::write(welcome_stamp_path(&self.app_dir), "v0.1.0\n");
+    }
+
+    fn switch_view(&mut self, view: View) {
+        self.view = view;
+        self.hover_btn = None;
+        self.focus_btn = None;
+        if view == View::Setup {
+            self.sys = SystemStatus::probe(&self.app_dir);
+        }
+        if !self.main_hwnd.is_null() {
+            unsafe { InvalidateRect(self.main_hwnd, ptr::null(), 0) };
+        }
+    }
+
+    fn run_installer(&mut self, extra_args: &str, status_msg: &str) {
+        if let Some(script) = find_installer_script(&self.app_dir) {
+            let src_dir = script
+                .parent()
+                .map_or_else(|| ".".to_string(), |p| p.display().to_string());
+            let args = format!(
+                "-NoProfile -ExecutionPolicy Bypass -File \"{}\" -SourceDir \"{}\" -NoLaunch {}",
+                script.display(),
+                src_dir,
+                extra_args
+            );
+            open_shell_target(self.main_hwnd, "runas", "powershell.exe", Some(&args));
+            self.setup_feedback = Some(status_msg.to_string());
+        } else {
+            self.setup_feedback = Some(
+                "Installer script not found beside app. Re-run quick_install.ps1.".to_string(),
+            );
+        }
+        if !self.main_hwnd.is_null() {
+            unsafe { InvalidateRect(self.main_hwnd, ptr::null(), 0) };
+        }
     }
 
     fn commit_state(&mut self, show_hud: bool) {
@@ -1045,6 +1224,42 @@ impl DeckApp {
 
     fn handle_action(&mut self, id: BtnId, show_hud: bool) {
         match id {
+            BtnId::WelcomeStart | BtnId::DotSetup | BtnId::OpenSetup => {
+                self.switch_view(View::Setup);
+            }
+            BtnId::DotWelcome | BtnId::SetupBack => {
+                self.switch_view(View::Welcome);
+            }
+            BtnId::WelcomeSkip | BtnId::SetupDone => {
+                self.mark_welcome_done();
+                self.switch_view(View::Control);
+            }
+            BtnId::SetupRowModels => {
+                if !self.sys.models_ready {
+                    self.run_installer("-ObsOnly", "Downloading verified noise model...");
+                }
+            }
+            BtnId::SetupRowDriver => {
+                if !self.sys.eq_apo_installed {
+                    open_shell_target(self.main_hwnd, "open", EQ_APO_DOWNLOAD_URL, None);
+                    self.setup_feedback = Some(
+                        "Opened Equalizer APO download page. Status refreshes automatically."
+                            .into(),
+                    );
+                    if !self.main_hwnd.is_null() {
+                        unsafe { InvalidateRect(self.main_hwnd, ptr::null(), 0) };
+                    }
+                }
+            }
+            BtnId::SetupRowPlugin => {
+                if !self.sys.eq_apo_connected {
+                    if self.sys.eq_apo_installed {
+                        self.run_installer("", "Enabling AudioGuard on your microphone...");
+                    } else {
+                        self.run_installer("-ObsOnly", "Installing AudioGuard plugin for OBS...");
+                    }
+                }
+            }
             BtnId::ToggleFilter => {
                 self.state.enabled = !self.state.enabled;
                 self.commit_state(show_hud);
@@ -1080,18 +1295,6 @@ impl DeckApp {
                 self.state.att_lim = (12.0 - 6.0) / 94.0;
                 self.commit_state(show_hud);
             }
-            BtnId::Mix100 => {
-                self.state.mix = 1.0;
-                self.commit_state(show_hud);
-            }
-            BtnId::Mix85 => {
-                self.state.mix = 0.85;
-                self.commit_state(show_hud);
-            }
-            BtnId::Mix70 => {
-                self.state.mix = 0.70;
-                self.commit_state(show_hud);
-            }
             BtnId::HideTray => unsafe {
                 ShowWindow(self.main_hwnd, SW_HIDE);
             },
@@ -1120,24 +1323,25 @@ impl DeckApp {
     }
 
     fn step_focus(&mut self, reverse: bool) {
+        let order = match self.view {
+            View::Welcome => WELCOME_TAB_ORDER,
+            View::Setup => SETUP_TAB_ORDER,
+            View::Control => CONTROL_TAB_ORDER,
+        };
         let next = match self
             .focus_btn
-            .and_then(|f| TAB_ORDER.iter().position(|&b| b == f))
+            .and_then(|f| order.iter().position(|&b| b == f))
         {
             Some(idx) => {
                 if reverse {
-                    if idx == 0 {
-                        TAB_ORDER.len() - 1
-                    } else {
-                        idx - 1
-                    }
+                    if idx == 0 { order.len() - 1 } else { idx - 1 }
                 } else {
-                    (idx + 1) % TAB_ORDER.len()
+                    (idx + 1) % order.len()
                 }
             }
             None => 0,
         };
-        self.focus_btn = Some(TAB_ORDER[next]);
+        self.focus_btn = Some(order[next]);
         if !self.main_hwnd.is_null() {
             unsafe { InvalidateRect(self.main_hwnd, ptr::null(), 0) };
         }
@@ -1146,12 +1350,28 @@ impl DeckApp {
     fn poll_telemetry(&mut self) {
         self.poll_ticks = self.poll_ticks.wrapping_add(1);
         let visible = !self.main_hwnd.is_null() && unsafe { IsWindowVisible(self.main_hwnd) != 0 };
-        // When hidden in tray, poll IPC every ~130 ms to keep idle CPU near 0%
         if !visible && !self.poll_ticks.is_multiple_of(4) {
             return;
         }
 
         let mut need_redraw = false;
+
+        // Auto-refresh installation readiness every ~1 second on Setup/Control
+        if visible && self.poll_ticks.is_multiple_of(30) {
+            let fresh = SystemStatus::probe(&self.app_dir);
+            if fresh.models_ready != self.sys.models_ready
+                || fresh.eq_apo_installed != self.sys.eq_apo_installed
+                || fresh.eq_apo_connected != self.sys.eq_apo_connected
+                || fresh.obs_connected != self.sys.obs_connected
+            {
+                self.sys = fresh;
+                if fresh.all_ready() {
+                    self.setup_feedback = Some("All checks passed. Ready to use.".into());
+                }
+                need_redraw = true;
+            }
+        }
+
         if let Some(ext) = LiveControlState::read_from(&self.ipc_dir)
             && ext.seq != self.state.seq
         {
@@ -1196,13 +1416,13 @@ impl DeckApp {
             need_redraw = true;
         }
 
-        if visible && !self.reduced_motion {
+        if visible && !self.reduced_motion && self.view != View::Setup {
             let speed = if self.state.muted {
-                0.015
+                0.012
             } else if self.is_live() {
-                0.055 + self.in_vu * 0.075
+                0.052 + self.in_vu * 0.070
             } else {
-                0.032
+                0.028
             };
             self.anim_phase = (self.anim_phase + speed) % TAU;
             need_redraw = true;
@@ -1223,7 +1443,7 @@ impl DeckApp {
         } else if !self.state.enabled {
             (1u8, 251, 191, 36)
         } else if self.state.mode == 0 {
-            (2u8, 45, 212, 191)
+            (2u8, 52, 211, 153)
         } else {
             (3u8, 56, 189, 248)
         };
@@ -1238,15 +1458,16 @@ impl DeckApp {
         }
 
         let tip_str = if self.state.muted {
-            "AudioGuard · MIC MUTED (Ctrl+Alt+M)".to_string()
+            "AudioGuard: Microphone muted (Ctrl+Alt+M)".to_string()
         } else if !self.state.enabled {
-            "AudioGuard · Bypass (Ctrl+Alt+N)".to_string()
+            "AudioGuard: Filter paused (Ctrl+Alt+N)".to_string()
         } else {
-            format!(
-                "AudioGuard · {} · {:.0} dB",
-                self.state.mode_name(),
-                self.state.att_db()
-            )
+            let mode_s = match self.state.mode {
+                0 => "Voice",
+                1 => "Balanced",
+                _ => "Singing",
+            };
+            format!("AudioGuard: {mode_s} active")
         };
 
         let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
@@ -1284,7 +1505,7 @@ impl DeckApp {
 }
 
 // ============================================================================
-// ClearType Typography Helpers (Segoe UI Variable + Cascadia Mono)
+// ClearType Typography Helpers (Zero weight shift on selection)
 // ============================================================================
 
 unsafe fn make_font(name: &str, px: i32, weight: i32) -> HFONT {
@@ -1329,10 +1550,10 @@ unsafe fn draw_text(
 }
 
 // ============================================================================
-// Main Deck Rendering (Luminous Obsidian Studio — Zero Nested Cards)
+// View 1: Recordly-Inspired First-Run Welcome Screen
 // ============================================================================
 
-fn paint_deck_to_surface(
+fn paint_welcome_view(
     app: &mut DeckApp,
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     px: &mut [u32],
@@ -1342,19 +1563,526 @@ fn paint_deck_to_surface(
     let dpi = app.dpi;
     let s = dpi as f32 / 96.0;
     let sc = |v: i32| scale(v, dpi);
-    app.hits.clear();
+    let pad = sc(32);
 
-    let live = app.is_live();
     let mut surf = Surface { w, h, px };
     surf.clear(BG_OBSIDIAN, 0xFF);
 
+    // One dominant calm visual anchor
+    let orb_cx = w as f32 * 0.5;
+    let orb_cy = sc(178) as f32;
+    draw_acoustic_orb(
+        &mut surf,
+        orb_cx,
+        orb_cy,
+        s,
+        74.0 * s,
+        app.anim_phase,
+        0.48,
+        0.26,
+        LiveControlState::default(),
+        false,
+        false,
+    );
+    draw_icon_mic(
+        &mut surf,
+        orb_cx,
+        orb_cy,
+        1.15 * s,
+        SAPPHIRE_ICE,
+        BG_OBSIDIAN,
+        false,
+    );
+
+    // Single filled primary CTA button
+    let cta_r = RECT {
+        left: pad,
+        top: sc(434),
+        right: w - pad,
+        bottom: sc(480),
+    };
+    app.hits.push(HitRect {
+        id: BtnId::WelcomeStart,
+        rect: cta_r,
+    });
+    let cta_hover = app.hover_btn == Some(BtnId::WelcomeStart);
+    let cta_focus = app.focus_btn == Some(BtnId::WelcomeStart);
+    surf.round_rect(
+        cta_r,
+        12.0 * s,
+        Some((
+            if cta_hover {
+                PRIMARY_HOVER
+            } else {
+                PRIMARY_FILL
+            },
+            1.0,
+        )),
+        None,
+    );
+    if cta_focus {
+        surf.round_rect(
+            RECT {
+                left: cta_r.left - sc(3),
+                top: cta_r.top - sc(3),
+                right: cta_r.right + sc(3),
+                bottom: cta_r.bottom + sc(3),
+            },
+            14.0 * s,
+            None,
+            Some((FOCUS_RING, 2.0 * s, 0.95)),
+        );
+    }
+
+    // Quiet secondary link
+    let skip_r = RECT {
+        left: w / 2 - sc(84),
+        top: sc(494),
+        right: w / 2 + sc(84),
+        bottom: sc(524),
+    };
+    app.hits.push(HitRect {
+        id: BtnId::WelcomeSkip,
+        rect: skip_r,
+    });
+    if app.focus_btn == Some(BtnId::WelcomeSkip) {
+        surf.round_rect(skip_r, 8.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
+    }
+
+    // Recordly-style stage navigation dots
+    let dot_y = sc(556) as f32;
+    let d1_x = orb_cx - 10.0 * s;
+    let d2_x = orb_cx + 10.0 * s;
+    surf.fill_circle(d1_x, dot_y, 3.8 * s, INK_PRIMARY, 0.95);
+    surf.fill_circle(d2_x, dot_y, 3.4 * s, INK_MUTED, 0.45);
+    app.hits.push(HitRect {
+        id: BtnId::DotWelcome,
+        rect: RECT {
+            left: (d1_x - 8.0 * s) as i32,
+            top: (dot_y - 8.0 * s) as i32,
+            right: (d1_x + 8.0 * s) as i32,
+            bottom: (dot_y + 8.0 * s) as i32,
+        },
+    });
+    app.hits.push(HitRect {
+        id: BtnId::DotSetup,
+        rect: RECT {
+            left: (d2_x - 8.0 * s) as i32,
+            top: (dot_y - 8.0 * s) as i32,
+            right: (d2_x + 8.0 * s) as i32,
+            bottom: (dot_y + 8.0 * s) as i32,
+        },
+    });
+
+    unsafe {
+        let f_h1 = make_font("Segoe UI Variable Display", sc(26), 600);
+        let f_body = make_font("Segoe UI Variable Text", sc(14), 400);
+        let f_cta = make_font("Segoe UI Variable Text", sc(14), 600);
+        let f_link = make_font("Segoe UI Variable Text", sc(13), 500);
+
+        draw_text(
+            hdc,
+            "Clear microphone on CPU",
+            RECT {
+                left: pad,
+                top: sc(294),
+                right: w - pad,
+                bottom: sc(332),
+            },
+            f_h1,
+            INK_PRIMARY,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        draw_text(
+            hdc,
+            "Removes room noise directly on your Windows microphone while keeping speech and singing natural.",
+            RECT {
+                left: pad + sc(8),
+                top: sc(340),
+                right: w - pad - sc(8),
+                bottom: sc(404),
+            },
+            f_body,
+            INK_SECONDARY,
+            DT_CENTER | DT_WORDBREAK,
+        );
+        draw_text(
+            hdc,
+            "Set up microphone",
+            cta_r,
+            f_cta,
+            INK_PRIMARY,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        draw_text(
+            hdc,
+            "Skip to controls",
+            skip_r,
+            f_link,
+            if app.hover_btn == Some(BtnId::WelcomeSkip) {
+                INK_PRIMARY
+            } else {
+                INK_SECONDARY
+            },
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        for f in [f_h1, f_body, f_cta, f_link] {
+            DeleteObject(f);
+        }
+    }
+}
+
+// ============================================================================
+// View 2: Recordly-Inspired Live Setup Checklist (Full-Row Clickable)
+// ============================================================================
+
+fn paint_setup_view(
+    app: &mut DeckApp,
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    px: &mut [u32],
+    w: i32,
+    h: i32,
+) {
+    let dpi = app.dpi;
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale(v, dpi);
+    let pad = sc(24);
+
+    let mut surf = Surface { w, h, px };
+    surf.clear(BG_OBSIDIAN, 0xFF);
+
+    let back_r = RECT {
+        left: pad,
+        top: sc(20),
+        right: pad + sc(66),
+        bottom: sc(46),
+    };
+    app.hits.push(HitRect {
+        id: BtnId::SetupBack,
+        rect: back_r,
+    });
+    if app.hover_btn == Some(BtnId::SetupBack) {
+        surf.round_rect(back_r, 8.0 * s, Some((SURFACE_TRACK, 0.95)), None);
+    }
+    if app.focus_btn == Some(BtnId::SetupBack) {
+        surf.round_rect(back_r, 8.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
+    }
+    let bcy = (back_r.top + back_r.bottom) as f32 * 0.5;
+    let bcx = pad as f32 + 6.0 * s;
+    surf.stroke_seg(
+        bcx + 4.5 * s,
+        bcy - 4.5 * s,
+        bcx,
+        bcy,
+        0.95 * s,
+        0.85,
+        INK_SECONDARY,
+        0.95,
+    );
+    surf.stroke_seg(
+        bcx,
+        bcy,
+        bcx + 4.5 * s,
+        bcy + 4.5 * s,
+        0.95 * s,
+        0.85,
+        INK_SECONDARY,
+        0.95,
+    );
+
+    let plugin_action = if app.sys.eq_apo_connected {
+        "Connected"
+    } else if app.sys.eq_apo_installed {
+        "Enable now"
+    } else if app.sys.obs_connected {
+        "OBS ready"
+    } else {
+        "Install for OBS"
+    };
+
+    let rows: [(BtnId, bool, &str, &str); 3] = [
+        (
+            BtnId::SetupRowModels,
+            app.sys.models_ready,
+            "Noise suppression model",
+            if app.sys.models_ready {
+                "Ready"
+            } else {
+                "Download"
+            },
+        ),
+        (
+            BtnId::SetupRowDriver,
+            app.sys.eq_apo_installed,
+            "Microphone audio driver",
+            if app.sys.eq_apo_installed {
+                "Installed"
+            } else {
+                "Get driver"
+            },
+        ),
+        (
+            BtnId::SetupRowPlugin,
+            app.sys.filter_connected(),
+            "Microphone filter",
+            plugin_action,
+        ),
+    ];
+
+    let row_y0 = sc(126);
+    let row_h = sc(68);
+    let row_gap = sc(12);
+    let mut row_rects = [RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    }; 3];
+
+    for (i, &(id, done, _, _)) in rows.iter().enumerate() {
+        let y = row_y0 + (i as i32) * (row_h + row_gap);
+        let r = RECT {
+            left: pad,
+            top: y,
+            right: w - pad,
+            bottom: y + row_h,
+        };
+        row_rects[i] = r;
+        app.hits.push(HitRect { id, rect: r });
+
+        let hover = app.hover_btn == Some(id) && !done;
+        let focus = app.focus_btn == Some(id);
+        let bg = if hover { SURFACE_HOVER } else { SURFACE_TRACK };
+        surf.round_rect(r, 14.0 * s, Some((bg, 1.0)), None);
+        if focus {
+            surf.round_rect(r, 14.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
+        }
+
+        let icx = r.left as f32 + 28.0 * s;
+        let icy = (r.top + r.bottom) as f32 * 0.5;
+        if done {
+            surf.fill_circle(icx, icy, 12.0 * s, Rgb(12, 46, 38), 1.0);
+            draw_icon_check(&mut surf, icx, icy, 0.92 * s, TEAL_BRIGHT);
+        } else {
+            draw_icon_circle_dot(&mut surf, icx, icy, 1.0 * s, SAPPHIRE_BRIGHT);
+        }
+    }
+
+    // Single filled primary CTA at bottom
+    let done_r = RECT {
+        left: pad,
+        top: sc(464),
+        right: w - pad,
+        bottom: sc(510),
+    };
+    app.hits.push(HitRect {
+        id: BtnId::SetupDone,
+        rect: done_r,
+    });
+    let done_hover = app.hover_btn == Some(BtnId::SetupDone);
+    let done_focus = app.focus_btn == Some(BtnId::SetupDone);
+    surf.round_rect(
+        done_r,
+        12.0 * s,
+        Some((
+            if done_hover {
+                PRIMARY_HOVER
+            } else {
+                PRIMARY_FILL
+            },
+            1.0,
+        )),
+        None,
+    );
+    if done_focus {
+        surf.round_rect(
+            RECT {
+                left: done_r.left - sc(3),
+                top: done_r.top - sc(3),
+                right: done_r.right + sc(3),
+                bottom: done_r.bottom + sc(3),
+            },
+            14.0 * s,
+            None,
+            Some((FOCUS_RING, 2.0 * s, 0.95)),
+        );
+    }
+
+    // Recordly-style stage navigation dots
+    let orb_cx = w as f32 * 0.5;
+    let dot_y = sc(556) as f32;
+    let d1_x = orb_cx - 10.0 * s;
+    let d2_x = orb_cx + 10.0 * s;
+    surf.fill_circle(d1_x, dot_y, 3.4 * s, INK_MUTED, 0.45);
+    surf.fill_circle(d2_x, dot_y, 3.8 * s, INK_PRIMARY, 0.95);
+    app.hits.push(HitRect {
+        id: BtnId::DotWelcome,
+        rect: RECT {
+            left: (d1_x - 8.0 * s) as i32,
+            top: (dot_y - 8.0 * s) as i32,
+            right: (d1_x + 8.0 * s) as i32,
+            bottom: (dot_y + 8.0 * s) as i32,
+        },
+    });
+    app.hits.push(HitRect {
+        id: BtnId::DotSetup,
+        rect: RECT {
+            left: (d2_x - 8.0 * s) as i32,
+            top: (dot_y - 8.0 * s) as i32,
+            right: (d2_x + 8.0 * s) as i32,
+            bottom: (dot_y + 8.0 * s) as i32,
+        },
+    });
+
+    unsafe {
+        let f_back = make_font("Segoe UI Variable Text", sc(13), 500);
+        let f_title = make_font("Segoe UI Variable Display", sc(23), 600);
+        let f_row = make_font("Segoe UI Variable Text", sc(14), 500);
+        let f_act = make_font("Segoe UI Variable Text", sc(13), 600);
+        let f_note = make_font("Segoe UI Variable Text", sc(12), 400);
+        let f_cta = make_font("Segoe UI Variable Text", sc(14), 600);
+
+        draw_text(
+            hdc,
+            "Back",
+            RECT {
+                left: back_r.left + sc(18),
+                top: back_r.top,
+                right: back_r.right,
+                bottom: back_r.bottom,
+            },
+            f_back,
+            INK_SECONDARY,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        draw_text(
+            hdc,
+            "Set up microphone",
+            RECT {
+                left: pad,
+                top: sc(66),
+                right: w - pad,
+                bottom: sc(102),
+            },
+            f_title,
+            INK_PRIMARY,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        for (i, &(_, done, title, action)) in rows.iter().enumerate() {
+            let r = row_rects[i];
+            draw_text(
+                hdc,
+                title,
+                RECT {
+                    left: r.left + sc(52),
+                    top: r.top,
+                    right: r.right - sc(116),
+                    bottom: r.bottom,
+                },
+                f_row,
+                INK_PRIMARY,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            draw_text(
+                hdc,
+                action,
+                RECT {
+                    left: r.right - sc(116),
+                    top: r.top,
+                    right: r.right - sc(18),
+                    bottom: r.bottom,
+                },
+                f_act,
+                if done { TEAL_BRIGHT } else { SAPPHIRE_BRIGHT },
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+
+        // Show guidance ONLY when an action is pending or user triggered a step
+        let note = if let Some(ref msg) = app.setup_feedback {
+            msg.as_str()
+        } else if !app.sys.eq_apo_installed && !app.sys.obs_connected {
+            "For Discord and Zoom, install Equalizer APO once, pick your mic in Configurator, then click Enable now."
+        } else if app.sys.eq_apo_installed && !app.sys.eq_apo_connected {
+            "Equalizer APO detected. Click Enable now to attach AudioGuard to your microphone."
+        } else {
+            ""
+        };
+        if !note.is_empty() {
+            draw_text(
+                hdc,
+                note,
+                RECT {
+                    left: pad + sc(4),
+                    top: sc(378),
+                    right: w - pad - sc(4),
+                    bottom: sc(436),
+                },
+                f_note,
+                INK_SECONDARY,
+                DT_LEFT | DT_WORDBREAK,
+            );
+        }
+
+        draw_text(
+            hdc,
+            if app.sys.all_ready() {
+                "Open AudioGuard"
+            } else {
+                "Continue to controls"
+            },
+            done_r,
+            f_cta,
+            INK_PRIMARY,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        for f in [f_back, f_title, f_row, f_act, f_note, f_cta] {
+            DeleteObject(f);
+        }
+    }
+}
+
+// ============================================================================
+// View 3: Studio Calm Live Control View (Strict Minimalism, Zero Jargon)
+// ============================================================================
+
+fn paint_control_view(
+    app: &mut DeckApp,
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    px: &mut [u32],
+    w: i32,
+    h: i32,
+) {
+    let dpi = app.dpi;
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale(v, dpi);
     let pad = sc(24);
     let inner_w = w - pad * 2;
+    let live = app.is_live();
 
-    // ------------------------------------------------------------------
-    // 1. Calm Top Bar (compact < 9% height, no box border)
-    // ------------------------------------------------------------------
-    let badge_w = sc(126);
+    let mut surf = Surface { w, h, px };
+    surf.clear(BG_OBSIDIAN, 0xFF);
+
+    // 1. Calm Top Bar: brand left, badge ONLY for exceptions (Muted / Filter paused / Finish setup)
+    let mut exception_badge: Option<(Rgb, Rgb, &str, Rgb, bool)> = None;
+    if app.state.muted {
+        exception_badge = Some((CRIMSON_FILL, CRIMSON_BRIGHT, "Muted", CRIMSON_ICE, false));
+    } else if !app.state.enabled {
+        exception_badge = Some((AMBER_FILL, AMBER_BRIGHT, "Filter paused", AMBER_ICE, false));
+    } else if !app.sys.filter_connected() && !live {
+        exception_badge = Some((
+            SURFACE_TRACK,
+            BORDER_QUIET,
+            "Finish setup",
+            SAPPHIRE_BRIGHT,
+            true,
+        ));
+    }
+
+    let badge_w = sc(108);
     let badge_h = sc(28);
     let badge_r = RECT {
         left: w - pad - badge_w,
@@ -1362,98 +2090,61 @@ fn paint_deck_to_surface(
         right: w - pad,
         bottom: sc(20) + badge_h,
     };
-    let (badge_dot, badge_bg, badge_border, badge_txt, badge_fg) = if app.state.muted {
-        (
-            CRIMSON_BRIGHT,
-            CRIMSON_FILL,
-            CRIMSON_BRIGHT,
-            "MUTED",
-            CRIMSON_ICE,
-        )
-    } else if live && !app.state.enabled {
-        (AMBER_BRIGHT, AMBER_FILL, AMBER_BRIGHT, "BYPASS", AMBER_ICE)
-    } else if live {
-        let sr = app.telem.map_or(48, |t| t.sample_rate / 1000);
-        (
-            if app.state.mode == 0 {
-                TEAL_BRIGHT
-            } else {
-                SAPPHIRE_BRIGHT
-            },
-            SAPPHIRE_FILL,
-            SAPPHIRE_MID,
-            if sr == 44 {
-                "LIVE · 44 kHz"
-            } else {
-                "LIVE · 48 kHz"
-            },
-            SAPPHIRE_ICE,
-        )
-    } else {
-        (
-            INK_MUTED,
-            SURFACE_PILL,
-            BORDER_HAIR,
-            "STANDBY",
-            INK_SECONDARY,
-        )
-    };
-    surf.round_rect(
-        badge_r,
-        badge_h as f32 * 0.5,
-        Some((badge_bg, 0.92)),
-        Some((badge_border, 1.0 * s, 0.72)),
-    );
-    surf.fill_circle(
-        badge_r.left as f32 + 13.0 * s,
-        (badge_r.top + badge_r.bottom) as f32 * 0.5,
-        3.5 * s,
-        badge_dot,
-        1.0,
-    );
+    if let Some((bg, stroke, _, _, clickable)) = exception_badge {
+        let hover = clickable && app.hover_btn == Some(BtnId::OpenSetup);
+        surf.round_rect(
+            badge_r,
+            badge_h as f32 * 0.5,
+            Some((if hover { SURFACE_HOVER } else { bg }, 1.0)),
+            Some((stroke, 1.0 * s, 0.78)),
+        );
+        if clickable {
+            app.hits.push(HitRect {
+                id: BtnId::OpenSetup,
+                rect: badge_r,
+            });
+        }
+    }
 
-    // ------------------------------------------------------------------
-    // 2. Hero Centerpiece — Bioluminescent Harmonic Orb + Dual Wave Ribbon
-    // ------------------------------------------------------------------
+    // 2. Dominant Anchor: Bioluminescent Acoustic Orb + Live Wave Ribbon
     let orb_cx = w as f32 * 0.5;
-    let orb_cy = sc(170) as f32;
-    draw_harmonic_orb(
+    let orb_cy = sc(142) as f32;
+    draw_acoustic_orb(
         &mut surf,
         orb_cx,
         orb_cy,
         s,
+        66.0 * s,
         app.anim_phase,
         app.in_vu,
         app.out_vu,
         app.state,
         live,
+        true,
     );
-
-    // If muted, draw quiet centered muted-mic emblem inside orb core
     if app.state.muted {
         draw_icon_mic(
             &mut surf,
             orb_cx,
-            orb_cy - 4.0 * s,
+            orb_cy,
             1.05 * s,
             CRIMSON_BRIGHT,
+            BG_OBSIDIAN,
             true,
         );
     }
 
-    // ------------------------------------------------------------------
-    // 3. Hero Primary Action Trio (Filter · Centered Luminous Mic · Tray)
-    // ------------------------------------------------------------------
-    let trio_cy = sc(356) as f32;
-    let hero_r = 35.0 * s;
-    let side_r = 25.0 * s;
-    let side_dx = 108.0 * s;
+    // 3. Action Trio: ONE filled primary CTA in center (Mute/Unmute), quiet ghost controls flanking
+    let trio_cy = sc(320) as f32;
+    let hero_r = 33.0 * s;
+    let side_r = 23.0 * s;
+    let side_dx = 104.0 * s;
 
-    // 3a. Center Hero: Streamer Mic Live / Muted (Ctrl+Alt+M)
+    // Center: Single filled primary button
     let mute_rect = RECT {
-        left: (orb_cx - hero_r - 4.0 * s).round() as i32,
+        left: (orb_cx - hero_r - 8.0 * s).round() as i32,
         top: (trio_cy - hero_r - 4.0 * s).round() as i32,
-        right: (orb_cx + hero_r + 4.0 * s).round() as i32,
+        right: (orb_cx + hero_r + 8.0 * s).round() as i32,
         bottom: (trio_cy + hero_r + 24.0 * s).round() as i32,
     };
     app.hits.push(HitRect {
@@ -1462,58 +2153,38 @@ fn paint_deck_to_surface(
     });
     let mute_hover = app.hover_btn == Some(BtnId::ToggleMute);
     let mute_focus = app.focus_btn == Some(BtnId::ToggleMute);
-    let (mc_glow, mc_ring, mc_fill, mc_icon) = if app.state.muted {
-        (
-            CRIMSON_DEEP,
-            CRIMSON_BRIGHT,
-            if mute_hover {
-                Rgb(78, 18, 25)
-            } else {
-                CRIMSON_FILL
-            },
-            CRIMSON_ICE,
-        )
+    let mc_fill = if app.state.muted {
+        if mute_hover {
+            CRIMSON_HOVER
+        } else {
+            CRIMSON_PRIMARY
+        }
+    } else if mute_hover {
+        PRIMARY_HOVER
     } else {
-        (
-            SAPPHIRE_DEEP,
-            SAPPHIRE_BRIGHT,
-            if mute_hover {
-                Rgb(21, 52, 102)
-            } else {
-                SAPPHIRE_FILL
-            },
-            SAPPHIRE_ICE,
-        )
+        PRIMARY_FILL
     };
-    surf.radial_glow(
-        orb_cx,
-        trio_cy,
-        hero_r * 1.85,
-        mc_glow,
-        if mute_hover { 0.42 } else { 0.30 },
-        2.1,
-    );
-    surf.fill_circle(orb_cx, trio_cy, hero_r, mc_fill, 0.96);
-    surf.stroke_circle(orb_cx, trio_cy, hero_r, 2.0 * s, mc_ring, 0.95);
+    surf.fill_circle(orb_cx, trio_cy, hero_r, mc_fill, 1.0);
     if mute_focus {
-        surf.stroke_circle(orb_cx, trio_cy, hero_r + 4.5 * s, 2.0 * s, FOCUS_RING, 0.95);
+        surf.stroke_circle(orb_cx, trio_cy, hero_r + 4.0 * s, 2.0 * s, FOCUS_RING, 0.95);
     }
     draw_icon_mic(
         &mut surf,
         orb_cx,
         trio_cy,
-        1.05 * s,
-        mc_icon,
+        1.0 * s,
+        INK_PRIMARY,
+        mc_fill,
         app.state.muted,
     );
 
-    // 3b. Left Companion: Noise Filter ON / BYPASS (Ctrl+Alt+N)
+    // Left: Pause / Resume filter (quiet surface, warm amber tint only when paused)
     let flt_cx = orb_cx - side_dx;
     let flt_rect = RECT {
-        left: (flt_cx - side_r - 10.0 * s).round() as i32,
+        left: (flt_cx - side_r - 14.0 * s).round() as i32,
         top: (trio_cy - side_r - 4.0 * s).round() as i32,
-        right: (flt_cx + side_r + 10.0 * s).round() as i32,
-        bottom: (trio_cy + side_r + 34.0 * s).round() as i32,
+        right: (flt_cx + side_r + 14.0 * s).round() as i32,
+        bottom: (trio_cy + side_r + 24.0 * s).round() as i32,
     };
     app.hits.push(HitRect {
         id: BtnId::ToggleFilter,
@@ -1521,19 +2192,14 @@ fn paint_deck_to_surface(
     });
     let flt_hover = app.hover_btn == Some(BtnId::ToggleFilter);
     let flt_focus = app.focus_btn == Some(BtnId::ToggleFilter);
-    let (fc_fill, fc_ring, fc_icon) = if app.state.enabled {
+    let (fc_fill, fc_icon) = if app.state.enabled {
         (
             if flt_hover {
-                Rgb(17, 42, 68)
+                SURFACE_HOVER
             } else {
-                SURFACE_PILL
+                SURFACE_TRACK
             },
-            if app.state.mode == 0 {
-                TEAL_BRIGHT
-            } else {
-                SAPPHIRE_BRIGHT
-            },
-            SAPPHIRE_ICE,
+            INK_PRIMARY,
         )
     } else {
         (
@@ -1543,11 +2209,9 @@ fn paint_deck_to_surface(
                 AMBER_FILL
             },
             AMBER_BRIGHT,
-            AMBER_ICE,
         )
     };
-    surf.fill_circle(flt_cx, trio_cy, side_r, fc_fill, 0.96);
-    surf.stroke_circle(flt_cx, trio_cy, side_r, 1.5 * s, fc_ring, 0.85);
+    surf.fill_circle(flt_cx, trio_cy, side_r, fc_fill, 1.0);
     if flt_focus {
         surf.stroke_circle(flt_cx, trio_cy, side_r + 4.0 * s, 2.0 * s, FOCUS_RING, 0.95);
     }
@@ -1555,18 +2219,18 @@ fn paint_deck_to_surface(
         &mut surf,
         flt_cx,
         trio_cy,
-        0.92 * s,
+        0.88 * s,
         fc_icon,
         app.state.enabled,
     );
 
-    // 3c. Right Companion: Hide to Tray (Esc)
+    // Right: Hide to tray (quiet surface)
     let tray_cx = orb_cx + side_dx;
     let tray_rect = RECT {
-        left: (tray_cx - side_r - 10.0 * s).round() as i32,
+        left: (tray_cx - side_r - 14.0 * s).round() as i32,
         top: (trio_cy - side_r - 4.0 * s).round() as i32,
-        right: (tray_cx + side_r + 10.0 * s).round() as i32,
-        bottom: (trio_cy + side_r + 34.0 * s).round() as i32,
+        right: (tray_cx + side_r + 14.0 * s).round() as i32,
+        bottom: (trio_cy + side_r + 24.0 * s).round() as i32,
     };
     app.hits.push(HitRect {
         id: BtnId::HideTray,
@@ -1581,21 +2245,9 @@ fn paint_deck_to_surface(
         if tray_hover {
             SURFACE_HOVER
         } else {
-            SURFACE_PILL
+            SURFACE_TRACK
         },
-        0.96,
-    );
-    surf.stroke_circle(
-        tray_cx,
-        trio_cy,
-        side_r,
-        1.2 * s,
-        if tray_hover {
-            SAPPHIRE_MID
-        } else {
-            BORDER_HAIR
-        },
-        0.90,
+        1.0,
     );
     if tray_focus {
         surf.stroke_circle(
@@ -1611,7 +2263,7 @@ fn paint_deck_to_surface(
         &mut surf,
         tray_cx,
         trio_cy,
-        0.92 * s,
+        0.88 * s,
         if tray_hover {
             INK_PRIMARY
         } else {
@@ -1619,106 +2271,70 @@ fn paint_deck_to_surface(
         },
     );
 
-    // ------------------------------------------------------------------
-    // 4. Segmented Control Rail: Filter Mode (single sleek track, zero nested cards)
-    // ------------------------------------------------------------------
-    let mode_track_y = sc(456);
-    let mode_track_h = sc(52);
-    let mode_track = RECT {
-        left: pad,
-        top: mode_track_y,
-        right: w - pad,
-        bottom: mode_track_y + mode_track_h,
-    };
-    surf.round_rect(
-        mode_track,
-        14.0 * s,
-        Some((SURFACE_PILL, 0.96)),
-        Some((BORDER_HAIR, 1.0 * s, 0.85)),
-    );
-    surf.top_specular_rim(mode_track, 14.0 * s, SAPPHIRE_ICE, 0.14);
-
+    // 4. Unified 3-Column Segmented Rails (Mode & Noise cut, zero borders, zero sublabels)
     let seg_pad = sc(4);
     let seg_w = (inner_w - seg_pad * 2) / 3;
+
+    let mode_y = sc(416);
+    let rail_h = sc(40);
+    let mode_track = RECT {
+        left: pad,
+        top: mode_y,
+        right: w - pad,
+        bottom: mode_y + rail_h,
+    };
+    surf.round_rect(mode_track, 12.0 * s, Some((SURFACE_TRACK, 1.0)), None);
+
     let modes = [
-        (BtnId::ModeSpeech, 0u32, "Speech", "DFN3-LL"),
-        (BtnId::ModeUniv, 1u32, "Universal", "Speech + Sing"),
-        (BtnId::ModeSing, 2u32, "Singing v6", "Shield v6"),
+        (BtnId::ModeSpeech, 0u32, "Voice"),
+        (BtnId::ModeUniv, 1u32, "Balanced"),
+        (BtnId::ModeSing, 2u32, "Singing"),
     ];
-    for (i, (id, mval, _, _)) in modes.iter().enumerate() {
+    let mut mode_rects = [RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    }; 3];
+    for (i, &(id, mval, _)) in modes.iter().enumerate() {
         let sx = pad + seg_pad + (i as i32) * seg_w;
         let sr = RECT {
             left: sx,
-            top: mode_track_y + seg_pad,
+            top: mode_y + seg_pad,
             right: if i == 2 {
                 w - pad - seg_pad
             } else {
                 sx + seg_w - sc(2)
             },
-            bottom: mode_track_y + mode_track_h - seg_pad,
+            bottom: mode_y + rail_h - seg_pad,
         };
-        app.hits.push(HitRect { id: *id, rect: sr });
-        let selected = app.state.mode == *mval;
-        let active = selected && app.state.enabled;
-        let hover = app.hover_btn == Some(*id);
-        let focus = app.focus_btn == Some(*id);
-        if active {
-            let rim = if *mval == 0 {
-                TEAL_BRIGHT
+        mode_rects[i] = sr;
+        app.hits.push(HitRect { id, rect: sr });
+        let selected = app.state.mode == mval;
+        let hover = app.hover_btn == Some(id);
+        if selected {
+            let fill = if app.state.enabled {
+                SURFACE_SELECTED
             } else {
-                SAPPHIRE_BRIGHT
+                SURFACE_HOVER
             };
-            surf.round_rect(
-                sr,
-                10.0 * s,
-                Some((SAPPHIRE_FILL, 0.98)),
-                Some((rim, 1.25 * s, 0.88)),
-            );
-            surf.top_specular_rim(sr, 10.0 * s, SAPPHIRE_ICE, 0.22);
-        } else if selected {
-            // Subtle hint during Bypass so the user knows which mode will resume
-            surf.round_rect(
-                sr,
-                10.0 * s,
-                Some((SURFACE_HOVER, 0.75)),
-                Some((BORDER_HAIR, 1.0 * s, 0.95)),
-            );
+            surf.round_rect(sr, 9.0 * s, Some((fill, 1.0)), None);
         } else if hover {
-            surf.round_rect(sr, 10.0 * s, Some((SURFACE_HOVER, 0.90)), None);
+            surf.round_rect(sr, 9.0 * s, Some((SURFACE_HOVER, 0.85)), None);
         }
-        if focus {
-            surf.round_rect(sr, 10.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
+        if app.focus_btn == Some(id) {
+            surf.round_rect(sr, 9.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
         }
     }
 
-    // ------------------------------------------------------------------
-    // 5. Two Aligned Compact Rails: Suppression (left) & Wet Mix (right)
-    // ------------------------------------------------------------------
-    let sub_y = sc(544);
-    let sub_h = sc(38);
-    let col_gap = sc(12);
-    let col_w = (inner_w - col_gap) / 2;
-
+    let att_y = sc(490);
     let att_track = RECT {
         left: pad,
-        top: sub_y,
-        right: pad + col_w,
-        bottom: sub_y + sub_h,
-    };
-    let mix_track = RECT {
-        left: pad + col_w + col_gap,
-        top: sub_y,
+        top: att_y,
         right: w - pad,
-        bottom: sub_y + sub_h,
+        bottom: att_y + rail_h,
     };
-    for &tr in &[att_track, mix_track] {
-        surf.round_rect(
-            tr,
-            11.0 * s,
-            Some((SURFACE_PILL, 0.96)),
-            Some((BORDER_HAIR, 1.0 * s, 0.85)),
-        );
-    }
+    surf.round_rect(att_track, 12.0 * s, Some((SURFACE_TRACK, 1.0)), None);
 
     let att_db = app.state.att_db();
     let att_idx = if att_db > 50.0 {
@@ -1729,266 +2345,177 @@ fn paint_deck_to_surface(
         2
     };
     let att_btns = [
-        (BtnId::AttMax, "Max"),
-        (BtnId::AttNat, "20 dB"),
-        (BtnId::AttLight, "12 dB"),
+        (BtnId::AttMax, "Full"),
+        (BtnId::AttNat, "Natural"),
+        (BtnId::AttLight, "Light"),
     ];
-    let p_in = sc(3);
-    let aw = (col_w - p_in * 2) / 3;
-    for (i, (id, _)) in att_btns.iter().enumerate() {
-        let r = RECT {
-            left: att_track.left + p_in + (i as i32) * aw,
-            top: att_track.top + p_in,
+    let mut att_rects = [RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    }; 3];
+    for (i, &(id, _)) in att_btns.iter().enumerate() {
+        let sx = pad + seg_pad + (i as i32) * seg_w;
+        let sr = RECT {
+            left: sx,
+            top: att_y + seg_pad,
             right: if i == 2 {
-                att_track.right - p_in
+                w - pad - seg_pad
             } else {
-                att_track.left + p_in + ((i + 1) as i32) * aw - sc(1)
+                sx + seg_w - sc(2)
             },
-            bottom: att_track.bottom - p_in,
+            bottom: att_y + rail_h - seg_pad,
         };
-        app.hits.push(HitRect { id: *id, rect: r });
-        let active = att_idx == i;
-        let hover = app.hover_btn == Some(*id);
-        let focus = app.focus_btn == Some(*id);
-        if active {
-            surf.round_rect(
-                r,
-                8.0 * s,
-                Some((SAPPHIRE_FILL, 0.98)),
-                Some((SAPPHIRE_MID, 1.15 * s, 0.85)),
-            );
-        } else if hover {
-            surf.round_rect(r, 8.0 * s, Some((SURFACE_HOVER, 0.88)), None);
+        att_rects[i] = sr;
+        app.hits.push(HitRect { id, rect: sr });
+        if att_idx == i {
+            surf.round_rect(sr, 9.0 * s, Some((SURFACE_SELECTED, 1.0)), None);
+        } else if app.hover_btn == Some(id) {
+            surf.round_rect(sr, 9.0 * s, Some((SURFACE_HOVER, 0.85)), None);
         }
-        if focus {
-            surf.round_rect(r, 8.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
+        if app.focus_btn == Some(id) {
+            surf.round_rect(sr, 9.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
         }
     }
 
-    let mix_pct = (app.state.mix * 100.0).round() as i32;
-    let mix_idx = if mix_pct >= 93 {
-        0
-    } else if mix_pct >= 78 {
-        1
-    } else {
-        2
+    // 5. Calm Footer (reserved space for hover/focus tooltips — zero layout shift!)
+    surf.hline(pad, w - pad, sc(548), BORDER_DIVIDER, 1.0);
+    let setup_link = RECT {
+        left: pad,
+        top: sc(556),
+        right: pad + sc(54),
+        bottom: sc(582),
     };
-    let mix_btns = [
-        (BtnId::Mix100, "100%"),
-        (BtnId::Mix85, "85%"),
-        (BtnId::Mix70, "70%"),
-    ];
-    let mw = (mix_track.right - mix_track.left - p_in * 2) / 3;
-    for (i, (id, _)) in mix_btns.iter().enumerate() {
-        let r = RECT {
-            left: mix_track.left + p_in + (i as i32) * mw,
-            top: mix_track.top + p_in,
-            right: if i == 2 {
-                mix_track.right - p_in
-            } else {
-                mix_track.left + p_in + ((i + 1) as i32) * mw - sc(1)
-            },
-            bottom: mix_track.bottom - p_in,
-        };
-        app.hits.push(HitRect { id: *id, rect: r });
-        let active = mix_idx == i;
-        let hover = app.hover_btn == Some(*id);
-        let focus = app.focus_btn == Some(*id);
-        if active {
-            surf.round_rect(
-                r,
-                8.0 * s,
-                Some((SAPPHIRE_FILL, 0.98)),
-                Some((SAPPHIRE_MID, 1.15 * s, 0.85)),
-            );
-        } else if hover {
-            surf.round_rect(r, 8.0 * s, Some((SURFACE_HOVER, 0.88)), None);
-        }
-        if focus {
-            surf.round_rect(r, 8.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // 6. Quiet Footer Strip (hairline separator, plain status, Quit action)
-    // ------------------------------------------------------------------
-    surf.hline(pad, w - pad, sc(598), BORDER_SUBTLE, 1.0);
-    let quit_r = RECT {
-        left: w - pad - sc(56),
-        top: sc(606),
+    let quit_link = RECT {
+        left: w - pad - sc(46),
+        top: sc(556),
         right: w - pad,
-        bottom: sc(632),
+        bottom: sc(582),
     };
-    app.hits.push(HitRect {
-        id: BtnId::Quit,
-        rect: quit_r,
-    });
-    let quit_hover = app.hover_btn == Some(BtnId::Quit);
-    let quit_focus = app.focus_btn == Some(BtnId::Quit);
-    if quit_hover {
-        surf.round_rect(quit_r, 8.0 * s, Some((CRIMSON_FILL, 0.88)), None);
+    let active_tip = app
+        .hover_btn
+        .or(app.focus_btn)
+        .map(|b| tooltip_for(b, app.state))
+        .filter(|s| !s.is_empty());
+
+    if active_tip.is_none()
+        || app.hover_btn == Some(BtnId::OpenSetup)
+        || app.hover_btn == Some(BtnId::Quit)
+    {
+        app.hits.push(HitRect {
+            id: BtnId::OpenSetup,
+            rect: setup_link,
+        });
+        app.hits.push(HitRect {
+            id: BtnId::Quit,
+            rect: quit_link,
+        });
     }
-    if quit_focus {
-        surf.round_rect(quit_r, 8.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
+    if app.focus_btn == Some(BtnId::OpenSetup) {
+        surf.round_rect(setup_link, 6.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
+    }
+    if app.focus_btn == Some(BtnId::Quit) {
+        surf.round_rect(quit_link, 6.0 * s, None, Some((FOCUS_RING, 2.0 * s, 0.95)));
     }
 
-    // ==================================================================
-    // Crisp ClearType Typography Pass (Segoe UI Variable Display / Text)
-    // ==================================================================
+    // Typography pass (no duplicate app name below seamless titlebar; exact shared baseline)
     unsafe {
-        let f_title = make_font("Segoe UI Variable Display", sc(21), 600);
-        let f_sub = make_font("Segoe UI Variable Text", sc(12), 400);
-        let f_badge = make_font("Segoe UI Variable Text", sc(11), 600);
-        let f_orb_main = make_font("Segoe UI Variable Display", sc(18), 600);
-        let f_orb_sub = make_font("Segoe UI Variable Text", sc(12), 400);
-        let f_mono = make_font("Cascadia Mono", sc(12), 500);
-        let f_sec = make_font("Segoe UI Variable Text", sc(11), 600);
-        let f_btn = make_font("Segoe UI Variable Text", sc(13), 600);
-        let f_btn_sub = make_font("Segoe UI Variable Text", sc(11), 400);
-        let f_small = make_font("Segoe UI Variable Text", sc(12), 600);
+        let f_badge = make_font("Segoe UI Variable Text", sc(12), 500);
+        let f_orb = make_font("Segoe UI Variable Display", sc(18), 600);
+        let f_meter = make_font("Segoe UI Variable Text", sc(13), 500);
+        let f_act = make_font("Segoe UI Variable Text", sc(12), 500);
+        let f_sec = make_font("Segoe UI Variable Text", sc(12), 500);
+        let f_seg = make_font("Segoe UI Variable Text", sc(13), 500);
+        let f_foot = make_font("Segoe UI Variable Text", sc(12), 400);
 
-        // Header brand + quiet subtitle
-        draw_text(
-            hdc,
-            "AudioGuard",
-            RECT {
-                left: pad,
-                top: sc(15),
-                right: badge_r.left - sc(8),
-                bottom: sc(39),
-            },
-            f_title,
-            INK_PRIMARY,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        draw_text(
-            hdc,
-            "Physical Mic · VST2 Control",
-            RECT {
-                left: pad,
-                top: sc(39),
-                right: badge_r.left - sc(8),
-                bottom: sc(55),
-            },
-            f_sub,
-            INK_MUTED,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
+        if let Some((_, _, label, fg, _)) = exception_badge {
+            draw_text(
+                hdc,
+                label,
+                badge_r,
+                f_badge,
+                fg,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
 
-        // Status badge text
-        draw_text(
-            hdc,
-            badge_txt,
-            RECT {
-                left: badge_r.left + sc(22),
-                top: badge_r.top,
-                right: badge_r.right - sc(8),
-                bottom: badge_r.bottom,
-            },
-            f_badge,
-            badge_fg,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        // Centered orb status readout (minimal, reads in <1 second)
+        // Inside orb: single quiet state word (no sublabel)
         if !app.state.muted {
-            let (orb_title, orb_sub, title_col) = if !app.state.enabled {
-                ("Bypass", "Mic unfiltered", AMBER_ICE)
+            let (orb_txt, orb_col) = if !app.state.enabled {
+                ("Paused", AMBER_ICE)
             } else {
-                let mode_short = match app.state.mode {
-                    0 => "Speech",
-                    1 => "Universal",
-                    _ => "Singing v6",
+                let m = match app.state.mode {
+                    0 => "Voice",
+                    1 => "Balanced",
+                    _ => "Singing",
                 };
-                (
-                    mode_short,
-                    if live {
-                        "Filtering live"
-                    } else {
-                        "Ready for host"
-                    },
-                    INK_PRIMARY,
-                )
+                (m, INK_PRIMARY)
             };
             draw_text(
                 hdc,
-                orb_title,
+                orb_txt,
                 RECT {
                     left: pad,
-                    top: sc(148),
+                    top: sc(128),
                     right: w - pad,
-                    bottom: sc(174),
+                    bottom: sc(156),
                 },
-                f_orb_main,
-                title_col,
+                f_orb,
+                orb_col,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
+        }
+
+        // Live level readout beneath ribbon ONLY when audio is streaming
+        if let Some(t) = app.telem
+            && t.is_fresh()
+        {
+            let in_db = peak_to_db(t.in_peak);
+            let out_db = peak_to_db(t.out_peak);
+            let readout = if app.state.muted {
+                "Microphone muted".to_string()
+            } else if !app.state.enabled {
+                format!("{:.0} dB unfiltered", in_db)
+            } else if in_db > -60.0 && (in_db - out_db) >= 3.0 {
+                format!("Noise reduced {:.0} dB", (in_db - out_db).min(60.0))
+            } else {
+                format!("{:.0} dB", out_db.max(-60.0))
+            };
             draw_text(
                 hdc,
-                orb_sub,
+                &readout,
                 RECT {
                     left: pad,
-                    top: sc(173),
+                    top: sc(252),
                     right: w - pad,
-                    bottom: sc(193),
+                    bottom: sc(272),
                 },
-                f_orb_sub,
+                f_meter,
                 INK_SECONDARY,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
         }
 
-        // Live telemetry line directly beneath the dual acoustic ribbon
-        let telem_str = if let Some(t) = app.telem
-            && t.is_fresh()
-        {
-            if app.state.muted {
-                format!("Raw {}   ·   Output silenced", peak_to_db_str(t.in_peak))
-            } else if !app.state.enabled {
-                format!("Direct passthrough   ·   {}", peak_to_db_str(t.in_peak))
-            } else {
-                format!(
-                    "Raw {}   →   Clean {}",
-                    peak_to_db_str(t.in_peak),
-                    peak_to_db_str(t.out_peak)
-                )
-            }
-        } else if app.state.muted {
-            "Microphone muted   ·   Press Ctrl+Alt+M to unmute".into()
-        } else {
-            "Waiting for Equalizer APO or OBS audio stream".into()
-        };
-        draw_text(
-            hdc,
-            &telem_str,
-            RECT {
-                left: pad,
-                top: sc(290),
-                right: w - pad,
-                bottom: sc(310),
-            },
-            if live { f_mono } else { f_sub },
-            if live { INK_SECONDARY } else { INK_MUTED },
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        // Hero action trio labels
+        // Action labels locked on ONE shared horizontal baseline (Swiss grid alignment)
+        let lbl_top = (trio_cy + hero_r + 10.0 * s).round() as i32;
+        let lbl_bot = (trio_cy + hero_r + 28.0 * s).round() as i32;
         draw_text(
             hdc,
             if app.state.enabled {
-                "Filter On"
+                "Pause filter"
             } else {
-                "Bypass"
+                "Resume filter"
             },
             RECT {
-                left: flt_rect.left - sc(10),
-                top: (trio_cy + side_r + 7.0 * s).round() as i32,
-                right: flt_rect.right + sc(10),
-                bottom: (trio_cy + side_r + 24.0 * s).round() as i32,
+                left: flt_rect.left - sc(14),
+                top: lbl_top,
+                right: flt_rect.right + sc(14),
+                bottom: lbl_bot,
             },
-            f_small,
+            f_act,
             if app.state.enabled {
-                INK_PRIMARY
+                INK_SECONDARY
             } else {
                 AMBER_BRIGHT
             },
@@ -1996,28 +2523,14 @@ fn paint_deck_to_surface(
         );
         draw_text(
             hdc,
-            "Ctrl+Alt+N",
+            if app.state.muted { "Unmute" } else { "Mute" },
             RECT {
-                left: flt_rect.left - sc(10),
-                top: (trio_cy + side_r + 23.0 * s).round() as i32,
-                right: flt_rect.right + sc(10),
-                bottom: (trio_cy + side_r + 38.0 * s).round() as i32,
+                left: mute_rect.left - sc(12),
+                top: lbl_top,
+                right: mute_rect.right + sc(12),
+                bottom: lbl_bot,
             },
-            f_btn_sub,
-            INK_MUTED,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        draw_text(
-            hdc,
-            if app.state.muted { "Muted" } else { "Mic Live" },
-            RECT {
-                left: (orb_cx - 60.0 * s).round() as i32,
-                top: (trio_cy + hero_r + 7.0 * s).round() as i32,
-                right: (orb_cx + 60.0 * s).round() as i32,
-                bottom: (trio_cy + hero_r + 24.0 * s).round() as i32,
-            },
-            f_btn,
+            f_act,
             if app.state.muted {
                 CRIMSON_BRIGHT
             } else {
@@ -2027,167 +2540,67 @@ fn paint_deck_to_surface(
         );
         draw_text(
             hdc,
-            "Ctrl+Alt+M",
+            "Hide to tray",
             RECT {
-                left: (orb_cx - 60.0 * s).round() as i32,
-                top: (trio_cy + hero_r + 23.0 * s).round() as i32,
-                right: (orb_cx + 60.0 * s).round() as i32,
-                bottom: (trio_cy + hero_r + 38.0 * s).round() as i32,
+                left: tray_rect.left - sc(14),
+                top: lbl_top,
+                right: tray_rect.right + sc(14),
+                bottom: lbl_bot,
             },
-            f_btn_sub,
-            INK_MUTED,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        draw_text(
-            hdc,
-            "Tray",
-            RECT {
-                left: tray_rect.left - sc(10),
-                top: (trio_cy + side_r + 7.0 * s).round() as i32,
-                right: tray_rect.right + sc(10),
-                bottom: (trio_cy + side_r + 24.0 * s).round() as i32,
-            },
-            f_small,
+            f_act,
             INK_SECONDARY,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
-        draw_text(
-            hdc,
-            "Esc",
-            RECT {
-                left: tray_rect.left - sc(10),
-                top: (trio_cy + side_r + 23.0 * s).round() as i32,
-                right: tray_rect.right + sc(10),
-                bottom: (trio_cy + side_r + 38.0 * s).round() as i32,
-            },
-            f_btn_sub,
-            INK_MUTED,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
 
-        // Mode section header
+        // Mode & Noise cut headers (1 label per control, zero separators)
         draw_text(
             hdc,
-            "Filter Mode",
+            "Mode",
             RECT {
                 left: pad + sc(2),
-                top: sc(434),
-                right: pad + sc(160),
-                bottom: sc(452),
+                top: sc(394),
+                right: w - pad,
+                bottom: sc(412),
             },
             f_sec,
-            INK_SECONDARY,
+            INK_MUTED,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        draw_text(
-            hdc,
-            "Ctrl+Alt+S",
-            RECT {
-                left: w - pad - sc(110),
-                top: sc(434),
-                right: w - pad - sc(2),
-                bottom: sc(452),
-            },
-            f_btn_sub,
-            INK_MUTED,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        // Mode segment texts
-        for (i, (_, mval, title, sub)) in modes.iter().enumerate() {
-            let sx = pad + seg_pad + (i as i32) * seg_w;
-            let sr = RECT {
-                left: sx,
-                top: mode_track_y + seg_pad,
-                right: if i == 2 {
-                    w - pad - seg_pad
-                } else {
-                    sx + seg_w - sc(2)
-                },
-                bottom: mode_track_y + mode_track_h - seg_pad,
-            };
-            let active = app.state.mode == *mval && app.state.enabled;
+        for (i, &(_, mval, label)) in modes.iter().enumerate() {
+            let selected = app.state.mode == mval;
             draw_text(
                 hdc,
-                title,
-                RECT {
-                    left: sr.left,
-                    top: sr.top + sc(5),
-                    right: sr.right,
-                    bottom: sr.top + sc(23),
-                },
-                f_btn,
-                if active { INK_PRIMARY } else { INK_SECONDARY },
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
-            draw_text(
-                hdc,
-                sub,
-                RECT {
-                    left: sr.left,
-                    top: sr.top + sc(22),
-                    right: sr.right,
-                    bottom: sr.bottom - sc(4),
-                },
-                f_btn_sub,
-                if active {
-                    if *mval == 0 {
-                        TEAL_BRIGHT
-                    } else {
-                        SAPPHIRE_BRIGHT
-                    }
+                label,
+                mode_rects[i],
+                f_seg,
+                if selected && app.state.enabled {
+                    INK_PRIMARY
                 } else {
-                    INK_MUTED
+                    INK_SECONDARY
                 },
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
         }
 
-        // Suppression & Wet Mix headers
         draw_text(
             hdc,
-            "Suppression · Ctrl+Alt+A",
+            "Noise cut",
             RECT {
-                left: att_track.left + sc(2),
-                top: sc(522),
-                right: att_track.right,
-                bottom: sc(540),
+                left: pad + sc(2),
+                top: sc(468),
+                right: w - pad,
+                bottom: sc(486),
             },
             f_sec,
-            INK_SECONDARY,
+            INK_MUTED,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        draw_text(
-            hdc,
-            "Wet Mix",
-            RECT {
-                left: mix_track.left + sc(2),
-                top: sc(522),
-                right: mix_track.right,
-                bottom: sc(540),
-            },
-            f_sec,
-            INK_SECONDARY,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        for (i, (_, label)) in att_btns.iter().enumerate() {
-            let r = RECT {
-                left: att_track.left + p_in + (i as i32) * aw,
-                top: att_track.top + p_in,
-                right: if i == 2 {
-                    att_track.right - p_in
-                } else {
-                    att_track.left + p_in + ((i + 1) as i32) * aw - sc(1)
-                },
-                bottom: att_track.bottom - p_in,
-            };
+        for (i, &(_, label)) in att_btns.iter().enumerate() {
             draw_text(
                 hdc,
                 label,
-                r,
-                f_small,
+                att_rects[i],
+                f_seg,
                 if att_idx == i {
                     INK_PRIMARY
                 } else {
@@ -2197,76 +2610,74 @@ fn paint_deck_to_surface(
             );
         }
 
-        for (i, (_, label)) in mix_btns.iter().enumerate() {
-            let r = RECT {
-                left: mix_track.left + p_in + (i as i32) * mw,
-                top: mix_track.top + p_in,
-                right: if i == 2 {
-                    mix_track.right - p_in
-                } else {
-                    mix_track.left + p_in + ((i + 1) as i32) * mw - sc(1)
-                },
-                bottom: mix_track.bottom - p_in,
-            };
+        // Footer: dynamic hover/focus tooltip OR quiet Setup + Quit links
+        if let Some(tip) = active_tip
+            && app.hover_btn != Some(BtnId::OpenSetup)
+            && app.hover_btn != Some(BtnId::Quit)
+        {
             draw_text(
                 hdc,
-                label,
-                r,
-                f_small,
-                if mix_idx == i {
+                tip,
+                RECT {
+                    left: pad,
+                    top: sc(556),
+                    right: w - pad,
+                    bottom: sc(582),
+                },
+                f_foot,
+                INK_SECONDARY,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+        } else {
+            draw_text(
+                hdc,
+                "Setup",
+                setup_link,
+                f_foot,
+                if app.hover_btn == Some(BtnId::OpenSetup) {
                     INK_PRIMARY
                 } else {
-                    INK_SECONDARY
+                    INK_MUTED
                 },
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            draw_text(
+                hdc,
+                "Quit",
+                quit_link,
+                f_foot,
+                if app.hover_btn == Some(BtnId::Quit) {
+                    CRIMSON_BRIGHT
+                } else {
+                    INK_MUTED
+                },
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
         }
 
-        // Footer text (plain language)
-        let (foot_txt, foot_col) = if app.eq_apo_dll_installed {
-            ("Equalizer APO ready", TEAL_BRIGHT)
-        } else if app.eq_apo_installed {
-            ("Equalizer APO found · run installer", AMBER_BRIGHT)
-        } else {
-            ("Equalizer APO not installed · OBS ready", INK_MUTED)
-        };
-        draw_text(
-            hdc,
-            foot_txt,
-            RECT {
-                left: pad + sc(2),
-                top: sc(606),
-                right: quit_r.left - sc(8),
-                bottom: sc(632),
-            },
-            f_sub,
-            foot_col,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        draw_text(
-            hdc,
-            "Quit",
-            quit_r,
-            f_small,
-            if quit_hover {
-                CRIMSON_ICE
-            } else {
-                INK_SECONDARY
-            },
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        for f in [
-            f_title, f_sub, f_badge, f_orb_main, f_orb_sub, f_mono, f_sec, f_btn, f_btn_sub,
-            f_small,
-        ] {
+        for f in [f_badge, f_orb, f_meter, f_act, f_sec, f_seg, f_foot] {
             DeleteObject(f);
         }
     }
 }
 
+fn paint_current_view(
+    app: &mut DeckApp,
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    px: &mut [u32],
+    w: i32,
+    h: i32,
+) {
+    app.hits.clear();
+    match app.view {
+        View::Welcome => paint_welcome_view(app, hdc, px, w, h),
+        View::Setup => paint_setup_view(app, hdc, px, w, h),
+        View::Control => paint_control_view(app, hdc, px, w, h),
+    }
+}
+
 // ============================================================================
-// Per-Pixel Anti-Aliased Floating Corner HUD Pill
+// Per-Pixel Anti-Aliased Floating Corner HUD Pill (Zero Separator Clutter)
 // ============================================================================
 
 fn paint_hud_surface(
@@ -2281,32 +2692,38 @@ fn paint_hud_surface(
     let s = dpi as f32 / 96.0;
     let sc = |v: i32| scale(v, dpi);
 
-    let (bg, rim, dot, txt_col, label) = if app.state.muted {
+    let (bg, rim, dot, left_txt, right_txt, left_col, right_col) = if app.state.muted {
         (
             CRIMSON_FILL,
             CRIMSON_BRIGHT,
             CRIMSON_BRIGHT,
+            "Microphone muted",
+            "Ctrl+Alt+M",
             CRIMSON_ICE,
-            "MIC MUTED  ·  Ctrl+Alt+M".to_string(),
+            CRIMSON_BRIGHT,
         )
     } else if !app.state.enabled {
         (
             AMBER_FILL,
             AMBER_BRIGHT,
             AMBER_BRIGHT,
+            "Filter paused",
+            "Ctrl+Alt+N",
             AMBER_ICE,
-            "AudioGuard  ·  BYPASS".to_string(),
+            AMBER_BRIGHT,
         )
     } else {
         let mode_s = match app.state.mode {
-            0 => "Speech",
-            1 => "Universal",
-            _ => "Singing v6",
+            0 => "Voice",
+            1 => "Balanced",
+            _ => "Singing",
         };
         let att_s = if app.state.att_db() > 50.0 {
-            "Max".to_string()
+            "Full"
+        } else if app.state.att_db() > 15.0 {
+            "Natural"
         } else {
-            format!("{:.0} dB", app.state.att_db())
+            "Light"
         };
         let dcol = if app.state.mode == 0 {
             TEAL_BRIGHT
@@ -2314,11 +2731,13 @@ fn paint_hud_surface(
             SAPPHIRE_BRIGHT
         };
         (
-            Rgb(8, 15, 30),
-            SAPPHIRE_MID,
+            Rgb(10, 17, 32),
+            BORDER_QUIET,
             dcol,
+            mode_s,
+            att_s,
             INK_PRIMARY,
-            format!("AudioGuard  ·  {mode_s}  ·  {att_s}"),
+            INK_SECONDARY,
         )
     };
 
@@ -2331,33 +2750,42 @@ fn paint_hud_surface(
         bottom: h - sc(2),
     };
     let rad = (r.bottom - r.top) as f32 * 0.5;
-    surf.round_rect(r, rad, Some((bg, 1.0)), Some((rim, 1.35 * s, 0.92)));
-    surf.top_specular_rim(r, rad, SAPPHIRE_ICE, 0.20);
-    // Glowing status dot
-    let dot_x = sc(22) as f32;
-    let dot_y = h as f32 * 0.5;
-    surf.radial_glow(dot_x, dot_y, 11.0 * s, dot, 0.36, 2.0);
-    surf.fill_circle(dot_x, dot_y, 4.2 * s, dot, 1.0);
+    surf.round_rect(r, rad, Some((bg, 1.0)), Some((rim, 1.2 * s, 0.90)));
+    surf.fill_circle(sc(22) as f32, h as f32 * 0.5, 4.0 * s, dot, 1.0);
 
     unsafe {
-        let font = make_font("Segoe UI Variable Text", sc(13), 600);
+        let f_left = make_font("Segoe UI Variable Text", sc(13), 500);
+        let f_right = make_font("Segoe UI Variable Text", sc(12), 400);
         draw_text(
             hdc,
-            &label,
+            left_txt,
             RECT {
                 left: sc(36),
                 top: r.top,
-                right: r.right - sc(14),
+                right: w - sc(92),
                 bottom: r.bottom,
             },
-            font,
-            txt_col,
+            f_left,
+            left_col,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        DeleteObject(font);
+        draw_text(
+            hdc,
+            right_txt,
+            RECT {
+                left: w - sc(96),
+                top: r.top,
+                right: r.right - sc(16),
+                bottom: r.bottom,
+            },
+            f_right,
+            right_col,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+        DeleteObject(f_left);
+        DeleteObject(f_right);
     }
 
-    // Apply clean anti-aliased pill alpha mask & premultiply for UpdateLayeredWindow
     if for_layered_alpha {
         let cx = (r.left + r.right) as f32 * 0.5;
         let cy = (r.top + r.bottom) as f32 * 0.5;
@@ -2375,10 +2803,13 @@ fn paint_hud_surface(
                     px[idx] = 0;
                 } else {
                     let c = px[idx];
-                    let cr = ((c >> 16) & 0xFF) as f32 * (a as f32 / 255.0);
-                    let cg = ((c >> 8) & 0xFF) as f32 * (a as f32 / 255.0);
-                    let cb = (c & 0xFF) as f32 * (a as f32 / 255.0);
-                    px[idx] = pack_bgra(clamp_u8(cr), clamp_u8(cg), clamp_u8(cb), a);
+                    let k = a as f32 / 255.0;
+                    px[idx] = pack_bgra(
+                        clamp_u8(((c >> 16) & 0xFF) as f32 * k),
+                        clamp_u8(((c >> 8) & 0xFF) as f32 * k),
+                        clamp_u8((c & 0xFF) as f32 * k),
+                        a,
+                    );
                 }
             }
         }
@@ -2518,7 +2949,7 @@ where
 }
 
 // ============================================================================
-// Tray Context Menu & Window Procedures
+// Tray Menu & Window Procedures
 // ============================================================================
 
 fn show_tray_menu(hwnd: HWND) {
@@ -2530,36 +2961,33 @@ fn show_tray_menu(hwnd: HWND) {
             let fl = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
             AppendMenuW(menu, fl, id, w.as_ptr());
         };
-        add(MENU_SHOW, "Open AudioGuard Mic Deck", false);
-        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        add(MENU_TOGGLE, "Noise Filter ON (Ctrl+Alt+N)", state.enabled);
-        add(MENU_MUTE, "Streamer Mic Mute (Ctrl+Alt+M)", state.muted);
-        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        add(MENU_MODE_SPEECH, "Mode: Speech (DFN3-LL)", state.mode == 0);
-        add(
-            MENU_MODE_UNIV,
-            "Mode: Universal (Speech + Sing)",
-            state.mode == 1,
-        );
-        add(MENU_MODE_SING, "Mode: Singing v6 (Shield)", state.mode == 2);
+        add(MENU_SHOW, "Open AudioGuard", false);
+        add(MENU_SETUP, "Microphone setup...", false);
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         add(
-            MENU_ATT_MAX,
-            "Suppression: Max (100 dB)",
-            state.att_db() > 50.0,
+            MENU_TOGGLE,
+            "Noise filter active (Ctrl+Alt+N)",
+            state.enabled,
         );
+        add(MENU_MUTE, "Mute microphone (Ctrl+Alt+M)", state.muted);
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        add(MENU_MODE_SPEECH, "Mode: Voice", state.mode == 0);
+        add(MENU_MODE_UNIV, "Mode: Balanced", state.mode == 1);
+        add(MENU_MODE_SING, "Mode: Singing", state.mode == 2);
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        add(MENU_ATT_MAX, "Noise cut: Full", state.att_db() > 50.0);
         add(
             MENU_ATT_NAT,
-            "Suppression: Natural (20 dB)",
+            "Noise cut: Natural (20 dB)",
             state.att_db() <= 50.0 && state.att_db() > 15.0,
         );
         add(
             MENU_ATT_LIGHT,
-            "Suppression: Light (12 dB)",
+            "Noise cut: Light (12 dB)",
             state.att_db() <= 15.0,
         );
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        add(MENU_QUIT, "Quit AudioGuard Mic Deck", false);
+        add(MENU_QUIT, "Quit AudioGuard", false);
 
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -2579,6 +3007,11 @@ fn show_tray_menu(hwnd: HWND) {
             if let Some(app) = cell.borrow_mut().as_mut() {
                 match cmd {
                     MENU_SHOW => {
+                        ShowWindow(hwnd, SW_RESTORE);
+                        SetForegroundWindow(hwnd);
+                    }
+                    MENU_SETUP => {
+                        app.switch_view(View::Setup);
                         ShowWindow(hwnd, SW_RESTORE);
                         SetForegroundWindow(hwnd);
                     }
@@ -2654,7 +3087,7 @@ unsafe extern "system" fn deck_wnd_proc(
                                 bits as *mut u32,
                                 (cw * ch) as usize,
                             );
-                            paint_deck_to_surface(app, mem, px, cw, ch);
+                            paint_current_view(app, mem, px, cw, ch);
                             BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
                             SelectObject(mem, old);
                             DeleteObject(bmp);
@@ -2705,10 +3138,14 @@ unsafe extern "system" fn deck_wnd_proc(
                             app.handle_action(btn, false);
                         }
                     } else if vk == VK_ESCAPE {
-                        app.handle_action(BtnId::HideTray, false);
-                    } else if vk == b'M' as u16 {
+                        if app.view == View::Setup {
+                            app.switch_view(View::Control);
+                        } else {
+                            app.handle_action(BtnId::HideTray, false);
+                        }
+                    } else if app.view == View::Control && vk == b'M' as u16 {
                         app.handle_action(BtnId::ToggleMute, true);
-                    } else if vk == b'N' as u16 {
+                    } else if app.view == View::Control && vk == b'N' as u16 {
                         app.handle_action(BtnId::ToggleFilter, true);
                     }
                 }
@@ -2825,15 +3262,15 @@ fn run_cli_cmd(args: &[String]) -> i32 {
         "mute-toggle" => st.muted = !st.muted,
         "mode" => {
             match args.get(1).map(String::as_str).unwrap_or("next") {
-                "0" | "speech" => st.mode = 0,
-                "1" | "universal" | "univ" => st.mode = 1,
+                "0" | "speech" | "voice" => st.mode = 0,
+                "1" | "universal" | "univ" | "balanced" => st.mode = 1,
                 "2" | "singing" | "sing" | "v6" => st.mode = 2,
                 _ => st.mode = (st.mode + 1) % 3,
             }
             st.enabled = true;
         }
         "att" => match args.get(1).map(String::as_str).unwrap_or("next") {
-            "max" | "100" => st.att_lim = 1.0,
+            "max" | "full" | "100" => st.att_lim = 1.0,
             "natural" | "20" => st.att_lim = (20.0 - 6.0) / 94.0,
             "light" | "12" => st.att_lim = (12.0 - 6.0) / 94.0,
             _ => {
@@ -2910,7 +3347,7 @@ fn apply_obsidian_dwm_chrome(hwnd: HWND) {
             (&txt as *const COLORREF).cast(),
             std::mem::size_of::<COLORREF>() as u32,
         );
-        let border = BORDER_HAIR.to_colorref();
+        let border = BORDER_QUIET.to_colorref();
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR as u32,
@@ -2937,19 +3374,38 @@ fn main() {
 
     if let Some(pos) = args.iter().position(|a| a == "--screenshot") {
         let out_dir = PathBuf::from(args.get(pos + 1).map_or(".", String::as_str));
-        let mut app = DeckApp::new(default_ipc_dir());
+        let mut app = DeckApp::new(default_ipc_dir(), default_app_dir(), Some(View::Control));
         app.dpi = 96;
         app.in_vu = 0.72;
-        app.out_vu = 0.28;
+        app.out_vu = 0.24;
         app.anim_phase = 0.85;
         let _ = save_bmp_surface(
             &out_dir.join("deck_preview.bmp"),
             BASE_W,
             BASE_H,
             |dc, px| {
-                paint_deck_to_surface(&mut app, dc, px, BASE_W, BASE_H);
+                paint_current_view(&mut app, dc, px, BASE_W, BASE_H);
             },
         );
+        app.view = View::Welcome;
+        let _ = save_bmp_surface(
+            &out_dir.join("welcome_preview.bmp"),
+            BASE_W,
+            BASE_H,
+            |dc, px| {
+                paint_current_view(&mut app, dc, px, BASE_W, BASE_H);
+            },
+        );
+        app.view = View::Setup;
+        let _ = save_bmp_surface(
+            &out_dir.join("setup_preview.bmp"),
+            BASE_W,
+            BASE_H,
+            |dc, px| {
+                paint_current_view(&mut app, dc, px, BASE_W, BASE_H);
+            },
+        );
+        app.view = View::Control;
         let _ = save_bmp_surface(&out_dir.join("hud_preview.bmp"), HUD_W, HUD_H, |dc, px| {
             paint_hud_surface(&app, dc, px, HUD_W, HUD_H, false);
         });
@@ -2966,6 +3422,15 @@ fn main() {
     }
 
     let start_minimized = args.iter().any(|a| a == "--minimized");
+    let forced_view = if args.iter().any(|a| a == "--welcome") {
+        Some(View::Welcome)
+    } else if args.iter().any(|a| a == "--setup") {
+        Some(View::Setup)
+    } else if args.iter().any(|a| a == "--control") {
+        Some(View::Control)
+    } else {
+        None
+    };
 
     let mtx_name = wide("Local\\AudioGuardMicDeck_SingleInstance");
     unsafe {
@@ -2986,7 +3451,7 @@ fn main() {
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     let cls_w = wide(DECK_CLASS);
     let hud_w = wide(HUD_CLASS);
-    let title_w = wide("AudioGuard Mic Deck");
+    let title_w = wide("AudioGuard");
     let hud_title_w = wide("AudioGuard HUD");
     let app_icon = create_status_icon(SAPPHIRE_BRIGHT.0, SAPPHIRE_BRIGHT.1, SAPPHIRE_BRIGHT.2);
 
@@ -3023,7 +3488,7 @@ fn main() {
         };
         RegisterClassExW(&hc);
 
-        let mut app = DeckApp::new(default_ipc_dir());
+        let mut app = DeckApp::new(default_ipc_dir(), default_app_dir(), forced_view);
         app.app_icon = app_icon;
 
         let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -3049,7 +3514,6 @@ fn main() {
         PostMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, app_icon as isize);
         PostMessageW(hwnd, WM_SETICON, ICON_BIG as usize, app_icon as isize);
 
-        // Exact Per-Monitor V2 DPI window bounds via AdjustWindowRectExForDpi
         let mut adj = RECT {
             left: 0,
             top: 0,

@@ -116,12 +116,14 @@ if ($RemoveObs -or (Test-Path -LiteralPath (Join-Path $ObsVstDir 'audioguard_vst
     }
 }
 
-# 4. Remove Start Menu shortcut & HKCU autostart
+# 4. Remove Start Menu shortcuts & HKCU autostart
 if (-not [string]::IsNullOrWhiteSpace($StartMenuDir)) {
-    $lnkPath = Join-Path $StartMenuDir 'AudioGuard Mic Deck.lnk'
-    if (Test-Path -LiteralPath $lnkPath) {
-        Remove-Item -LiteralPath $lnkPath -Force
-        Write-Host "[OK] Removed Start Menu shortcut" -ForegroundColor Green
+    foreach ($lnkName in 'AudioGuard.lnk', 'AudioGuard Mic Deck.lnk') {
+        $lnkPath = Join-Path $StartMenuDir $lnkName
+        if (Test-Path -LiteralPath $lnkPath) {
+            Remove-Item -LiteralPath $lnkPath -Force
+            Write-Host "[OK] Removed Start Menu shortcut ($lnkName)" -ForegroundColor Green
+        }
     }
 }
 

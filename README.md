@@ -38,7 +38,13 @@ powershell -ExecutionPolicy Bypass -File tools/setup.ps1
 .\AudioGuard.cmd
 ```
 
-Or run individual commands directly (`mic-test --ab` records 6 s in RAM, closes the microphone to prevent feedback, and plays back raw vs denoised; `dictate --preview` tests F8 without sending keystrokes):
+To install the standalone physical-microphone VST2 plugin and desktop control app directly on Windows x64 (no Rust compiler or VB-CABLE required):
+
+```powershell
+irm https://raw.githubusercontent.com/meiiie/audioguard-win/main/vst/quick_install.ps1 | iex
+```
+
+Or run individual CLI commands directly (`mic-test --ab` records 6 s in RAM, closes the microphone to prevent feedback, and plays back raw vs denoised; `dictate --preview` tests F8 without sending keystrokes):
 
 ```powershell
 .\dist\cpu\audioguard.exe devices

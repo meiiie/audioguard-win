@@ -174,21 +174,34 @@ Write-Host "=== AudioGuard-Win VST2 + Streamer Mic Deck Installer ===" -Foregrou
 Write-Host "Source binaries : $binDir"
 Write-Host "Verified models : $modelDir"
 
-# 1. Install Streamer Mic Deck into user LocalAppData
+# 1. Install AudioGuard desktop control + local helper bundle into user LocalAppData
 New-Item -ItemType Directory -Force -Path $AppInstallDir | Out-Null
 $deckTarget = Join-Path $AppInstallDir 'audioguard_deck.exe'
 Stop-RunningDeck $deckTarget
 Copy-Item -LiteralPath (Join-Path $binDir 'audioguard_deck.exe') -Destination $deckTarget -Force
-foreach ($extra in 'uninstall_vst.ps1', 'Uninstall-AudioGuard-VST.cmd', 'README.md', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md') {
+Copy-Item -LiteralPath (Join-Path $binDir 'audioguard_vst.dll') -Destination (Join-Path $AppInstallDir 'audioguard_vst.dll') -Force
+$appLl = Join-Path $AppInstallDir 'll'
+New-Item -ItemType Directory -Force -Path $appLl | Out-Null
+foreach ($m in $ModelHashes.Keys) {
+    $srcM = Join-Path $modelDir $m
+    $dstM = Join-Path $appLl $m
+    if ($srcM -ine $dstM) {
+        Copy-Item -LiteralPath $srcM -Destination $dstM -Force
+    }
+}
+foreach ($extra in 'install_vst.ps1', 'Install-AudioGuard-VST.cmd', 'uninstall_vst.ps1', 'Uninstall-AudioGuard-VST.cmd', 'README.md', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md') {
     $srcExtra = Join-Path $SourceDir $extra
     if (-not (Test-Path -LiteralPath $srcExtra)) {
         $srcExtra = Join-Path $binDir $extra
     }
     if (Test-Path -LiteralPath $srcExtra) {
-        Copy-Item -LiteralPath $srcExtra -Destination (Join-Path $AppInstallDir $extra) -Force
+        $dstExtra = Join-Path $AppInstallDir $extra
+        if ($srcExtra -ine $dstExtra) {
+            Copy-Item -LiteralPath $srcExtra -Destination $dstExtra -Force
+        }
     }
 }
-Write-Host "[OK] Installed AudioGuard Mic Deck -> $deckTarget" -ForegroundColor Green
+Write-Host "[OK] Installed AudioGuard Desktop -> $deckTarget" -ForegroundColor Green
 
 # 2. Initialize cross-session IPC folder (C:\Users\Public\AudioGuard)
 New-Item -ItemType Directory -Force -Path $IpcDir | Out-Null
@@ -211,8 +224,8 @@ Write-Host "[OK] Cross-session live IPC ready -> $IpcDir" -ForegroundColor Green
 # 3. Start Menu shortcut & optional per-user autostart
 if (-not $SkipShortcut -and -not [string]::IsNullOrWhiteSpace($StartMenuDir)) {
     New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
-    $lnkPath = Join-Path $StartMenuDir 'AudioGuard Mic Deck.lnk'
-    Write-Shortcut $lnkPath $deckTarget $AppInstallDir 'AudioGuard-Win live microphone denoiser control deck (Ctrl+Alt+N/S/M/A)'
+    $lnkPath = Join-Path $StartMenuDir 'AudioGuard.lnk'
+    Write-Shortcut $lnkPath $deckTarget $AppInstallDir 'AudioGuard live microphone denoiser (Ctrl+Alt+N/S/M/A)'
     Write-Host "[OK] Created Start Menu shortcut -> $lnkPath" -ForegroundColor Green
 }
 

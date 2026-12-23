@@ -63,9 +63,15 @@ $zipItem = Get-Item -LiteralPath $zipPath
 $zipSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash
 $kb = [Math]::Round($zipItem.Length / 1024.0, 1)
 
+# Emit SHA256SUMS.txt alongside ZIP for GitHub Releases & quick_install.ps1 verification
+$sumsPath = Join-Path $root 'dist\SHA256SUMS.txt'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($sumsPath, "$($zipSha.ToLowerInvariant())  $pkgName.zip`n", $utf8NoBom)
+
 Write-Host ""
 Write-Host "[OK] Built portable release archive:" -ForegroundColor Green
 Write-Host "  Path   : $zipPath"
 Write-Host "  Size   : $kb KB"
 Write-Host "  SHA256 : $zipSha"
+Write-Host "  Sums   : $sumsPath"
 Write-Host ""
