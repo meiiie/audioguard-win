@@ -25,6 +25,7 @@ audio-core = { path = "../core" }
 df = { package = "deep_filter", version = "=0.2.5" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_Console",

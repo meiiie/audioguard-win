@@ -16,8 +16,8 @@ Control your physical microphone mid-call or mid-game without opening Equalizer 
 | `Ctrl+Alt+A` | Cycle Strength | `Max (100 dB)` → `Natural (20 dB)` → `Light (12 dB)` |
 
 Features:
-- **Native Win32/GDI dark-slate deck (`251 KB`):** live input/output meters, live VST heartbeat indicator, preset/strength pills, and wet/dry mix slider.
-- **System Tray + Floating Corner HUD:** dynamic color tray icon (green = active, sky = singing, amber = bypass, red = muted) and non-focus-stealing top-right HUD pill (`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, auto-hides after 1.8 s when unmuted, stays pinned crimson while muted).
+- **Native Win32 Luminous Obsidian Deck (`281 KB`):** pure-Rust anti-aliased 32-bit BGRA compositor with seamless Windows 11 dark DWM title bar, continuous-SDF luminous harmonic orb & dual Raw/Clean waveform responding live to VST telemetry, full keyboard navigation (`Tab`/`Space`/`Enter`/`Esc`), Windows reduced-motion respect (`SPI_GETCLIENTAREAANIMATION`), and exact Per-Monitor V2 DPI scaling (`AdjustWindowRectExForDpi`).
+- **System Tray + Per-Pixel Alpha Floating HUD:** dynamic glowing ring tray icon (sapphire = active, teal = speech, amber = bypass, crimson = muted) and per-pixel anti-aliased non-focus-stealing top-right HUD capsule (`UpdateLayeredWindow` + `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, auto-hides after 1.8 s when unmuted, stays pinned crimson while muted).
 - **Macro CLI for Stream Deck / AutoHotkey / gaming mice:** run `audioguard_deck.exe --cmd <action>` (supports `toggle`, `on`, `off`, `mute`, `unmute`, `mute-toggle`, `mode [0|1|2]`, `att [max|natural|light]`, `mix <0..100>`, `status`).
 - **Cross-session IPC with zero Admin at runtime:** communicates via 32-byte CRC32-protected `C:\Users\Public\AudioGuard\live_state.bin` and `live_telemetry.bin` (Windows default ACLs grant both `NT AUTHORITY\INTERACTIVE` and `audiodg.exe`'s `NT AUTHORITY\LOCAL SERVICE` access).
 
@@ -71,7 +71,7 @@ Recorded on Windows 11 x64 (Intel Core i7-11800H, 48 kHz, 480-sample / 10 ms hop
 
 | Check | Result |
 |---|---|
-| Binaries & imports | `audioguard_vst.dll` (`1.40 MB`) + `audioguard_deck.exe` (`251 KB`); Windows OS + UCRT/VCRUNTIME140 only (no `onnxruntime.dll` or `tract`) |
+| Binaries & imports | `audioguard_vst.dll` (`1.40 MB`) + `audioguard_deck.exe` (`281 KB`); Windows OS + UCRT/VCRUNTIME140 only (no `onnxruntime.dll` or `tract`) |
 | Hot-path heap allocations | `0` allocations per hop across all 3 modes including live Mute & Bypass transitions (`vst/tests/no_alloc.rs`) |
 | Click-free live transitions | `3/3` pass in `vst/tests/live_control.rs` (CRC corruption guard, 10 ms mute / 20 ms bypass crossfade `max_step < 0.08`, live IPC watcher + telemetry) |
 | 30,000 hops (5 min, Preset 0 `Univ`) | `mean 2.13 ms`, `p50 2.08 ms`, `p95 2.55 ms`, `p99 2.79 ms`, `max 4.46 ms`, `0 / 30,000` over 10 ms, `0` non-finite |
