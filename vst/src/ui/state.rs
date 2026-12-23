@@ -11,7 +11,10 @@ use super::i18n::{Lang, deck_strings};
 use super::physics::{
     EnvelopeFollower, RipplePool, SPRING_POINTER, SPRING_SMOOTH, SPRING_SNAPPY, Spring,
 };
-pub use super::setup_state::{InstalledLifecycle, SetupMotion, SetupPhase, SetupSnapshot};
+pub use super::setup_state::{
+    InstalledLifecycle, SetupMotion, SetupPhase, SetupSnapshot, SystemStatus, att_index,
+    peak_to_norm,
+};
 use super::wave::SiriWaveState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +44,8 @@ pub enum BtnId {
     // Control surface
     OpenSetup,
     MicAudition,
+    AuditionPlayRaw,
+    AuditionPlayClean,
     ToggleFilter,
     ToggleMute,
     HideTray,
@@ -77,6 +82,8 @@ pub const CONTROL_TAB_ORDER: &[BtnId] = &[
     BtnId::ToggleLang,
     BtnId::ToggleTheme,
     BtnId::OpenSetup,
+    BtnId::AuditionPlayRaw,
+    BtnId::AuditionPlayClean,
     BtnId::MicAudition,
     BtnId::ToggleFilter,
     BtnId::ToggleMute,
@@ -89,25 +96,6 @@ pub const CONTROL_TAB_ORDER: &[BtnId] = &[
     BtnId::AttLight,
     BtnId::Quit,
 ];
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SystemStatus {
-    pub models_ready: bool,
-    pub eq_apo_installed: bool,
-    pub eq_apo_mic_hooked: bool,
-    pub eq_apo_connected: bool,
-    pub obs_connected: bool,
-}
-
-impl SystemStatus {
-    pub const fn filter_connected(self) -> bool {
-        (self.eq_apo_connected && self.eq_apo_mic_hooked) || self.obs_connected
-    }
-
-    pub const fn all_ready(self) -> bool {
-        self.models_ready && self.filter_connected()
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AudioSource {
@@ -122,10 +110,21 @@ pub enum AuditionUi {
     #[default]
     Idle,
     Recording {
-        remaining_s: f32,
+        elapsed_s: f32,
+        max_s: f32,
     },
-    PlayingRaw,
-    PlayingClean,
+    Ready {
+        duration_s: f32,
+        cut_db: f32,
+    },
+    PlayingRaw {
+        duration_s: f32,
+        cut_db: f32,
+    },
+    PlayingClean {
+        duration_s: f32,
+        cut_db: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -139,6 +138,7 @@ pub struct LiveFrame {
     pub proc_ms: f32,
     pub bands: [f32; 37],
     pub has_real_bands: bool,
+    pub has_engine: bool,
     pub source: AudioSource,
     pub audition: AuditionUi,
     pub reduced_motion: bool,
@@ -156,6 +156,7 @@ impl Default for LiveFrame {
             proc_ms: 0.0,
             bands: [0.0; 37],
             has_real_bands: false,
+            has_engine: true,
             source: AudioSource::Idle,
             audition: AuditionUi::Idle,
             reduced_motion: false,
@@ -207,6 +208,8 @@ pub enum DeckEffect {
     DriverAction,
     ConnectFilter,
     ToggleMicAudition,
+    ToggleAuditionPlayRaw,
+    ToggleAuditionPlayClean,
     QuitApp,
 }
 
@@ -226,6 +229,7 @@ pub struct DeckModel {
     pub proc_ms: f32,
     pub live_bands: [f32; 37],
     pub has_real_bands: bool,
+    pub has_engine: bool,
     pub audition: AuditionUi,
     pub action_busy: Option<BtnId>,
     pub toast_text: String,
@@ -282,6 +286,7 @@ impl DeckModel {
             proc_ms: 0.0,
             live_bands: [0.0; 37],
             has_real_bands: false,
+            has_engine: true,
             audition: AuditionUi::Idle,
             action_busy: None,
             toast_text: String::new(),
@@ -500,6 +505,7 @@ impl DeckModel {
                 self.proc_ms = fr.proc_ms;
                 self.live_bands = fr.bands;
                 self.has_real_bands = fr.has_real_bands;
+                self.has_engine = fr.has_engine;
 
                 redraw |= self.theme_blend.step(dt, SPRING_SMOOTH, fr.reduced_motion);
                 redraw |= self.mode_pill.step(dt, SPRING_SNAPPY, fr.reduced_motion);
@@ -514,8 +520,13 @@ impl DeckModel {
                 redraw |= self.in_env.step(in_norm, dt);
                 redraw |= self.out_env.step(out_norm, dt);
 
-                let has_live_audio =
-                    fr.source != AudioSource::Idle || fr.audition != AuditionUi::Idle;
+                let active_aud = matches!(
+                    fr.audition,
+                    AuditionUi::Recording { .. }
+                        | AuditionUi::PlayingRaw { .. }
+                        | AuditionUi::PlayingClean { .. }
+                );
+                let has_live_audio = fr.source != AudioSource::Idle || active_aud;
                 let voice_drive = if has_live_audio {
                     self.out_env.value.max(self.in_env.value * 0.65)
                 } else {
@@ -526,7 +537,7 @@ impl DeckModel {
                 } else {
                     0.04
                 };
-                let mute_wave = self.control.muted && fr.audition == AuditionUi::Idle;
+                let mute_wave = self.control.muted && !active_aud;
                 self.wave
                     .step(dt, voice_drive, noise_drive, mute_wave, fr.reduced_motion);
 
@@ -602,9 +613,9 @@ impl DeckModel {
                     effects.push(DeckEffect::ConnectFilter);
                 }
             }
-            BtnId::MicAudition => {
-                effects.push(DeckEffect::ToggleMicAudition);
-            }
+            BtnId::MicAudition => effects.push(DeckEffect::ToggleMicAudition),
+            BtnId::AuditionPlayRaw => effects.push(DeckEffect::ToggleAuditionPlayRaw),
+            BtnId::AuditionPlayClean => effects.push(DeckEffect::ToggleAuditionPlayClean),
             BtnId::HideTray => effects.push(DeckEffect::HideToTray),
             BtnId::Quit => effects.push(DeckEffect::QuitApp),
             BtnId::ToggleFilter => {
@@ -663,24 +674,6 @@ impl DeckModel {
     }
 }
 
-pub fn att_index(att_db: f32) -> usize {
-    if att_db > 50.0 {
-        0
-    } else if att_db > 15.0 {
-        1
-    } else {
-        2
-    }
-}
-
-pub fn peak_to_norm(peak: f32) -> f32 {
-    if !peak.is_finite() || peak <= 1e-5 {
-        return 0.0;
-    }
-    let db = 20.0 * peak.log10();
-    ((db + 54.0) / 50.0).clamp(0.0, 1.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,12 +707,23 @@ mod tests {
         assert!(m.control.muted);
         assert!(fx4.contains(&DeckEffect::ShowHud { sticky: true }));
 
-        let (_, fx5) = m.handle(DeckEvent::Click(BtnId::MicAudition, 320.0, 80.0));
-        assert!(fx5.contains(&DeckEffect::ToggleMicAudition));
-
-        let (redraw_leave, _) = m.handle(DeckEvent::PointerLeave);
+        assert!(
+            m.handle(DeckEvent::Click(BtnId::MicAudition, 320.0, 80.0))
+                .1
+                .contains(&DeckEffect::ToggleMicAudition)
+        );
+        assert!(
+            m.handle(DeckEvent::Click(BtnId::AuditionPlayRaw, 220.0, 80.0))
+                .1
+                .contains(&DeckEffect::ToggleAuditionPlayRaw)
+        );
+        assert!(
+            m.handle(DeckEvent::Click(BtnId::AuditionPlayClean, 270.0, 80.0))
+                .1
+                .contains(&DeckEffect::ToggleAuditionPlayClean)
+        );
+        let _ = m.handle(DeckEvent::PointerLeave);
         assert!(!m.pointer_in_window);
-        let _ = redraw_leave;
     }
 
     #[test]

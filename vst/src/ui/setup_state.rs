@@ -4,6 +4,43 @@ use super::color::ThemePref;
 use super::i18n::{Lang, setup_strings};
 use super::physics::{RipplePool, SPRING_ORGANIC, SPRING_SMOOTH, Spring};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SystemStatus {
+    pub models_ready: bool,
+    pub eq_apo_installed: bool,
+    pub eq_apo_mic_hooked: bool,
+    pub eq_apo_connected: bool,
+    pub obs_connected: bool,
+}
+
+impl SystemStatus {
+    pub const fn filter_connected(self) -> bool {
+        (self.eq_apo_connected && self.eq_apo_mic_hooked) || self.obs_connected
+    }
+
+    pub const fn all_ready(self) -> bool {
+        self.models_ready && self.filter_connected()
+    }
+}
+
+pub fn att_index(att_db: f32) -> usize {
+    if att_db > 50.0 {
+        0
+    } else if att_db > 15.0 {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn peak_to_norm(peak: f32) -> f32 {
+    if !peak.is_finite() || peak <= 1e-5 {
+        return 0.0;
+    }
+    let db = 20.0 * peak.log10();
+    ((db + 54.0) / 50.0).clamp(0.0, 1.0)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstalledLifecycle {
     pub is_installed: bool,

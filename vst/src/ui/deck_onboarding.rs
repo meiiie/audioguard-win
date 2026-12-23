@@ -4,7 +4,7 @@ use super::brand::{NekoPose, natural_blink_envelope};
 use super::color::{Palette, Rgb};
 use super::deck_view::{HitTarget, TextAlign, TextSink, TextStyle, draw_focus_ring, scale_px};
 use super::i18n::deck_strings;
-use super::state::{BtnId, DeckModel};
+use super::state::{AuditionUi, BtnId, DeckModel};
 use super::surface::{RectI, Surface};
 use super::svg::{self, Icon};
 use super::wave::{OrbCenter, OrbMood, draw_aura_orb};
@@ -545,5 +545,175 @@ pub fn paint_setup(
         let dot_y = sc(520) as f32;
         surf.fill_circle(cx - 9.0 * s, dot_y, 3.2 * s, pal.ink_muted, 0.45);
         surf.fill_circle(cx + 9.0 * s, dot_y, 3.8 * s, pal.ink_primary, 0.92);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_audition_pill(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    id: BtnId,
+    rect: RectI,
+    label: &str,
+    active: bool,
+    dot_col: Rgb,
+    active_bg: Rgb,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale_px(v, dpi);
+    hits.push(HitTarget { id, rect });
+    let hov = m.hover_btn == Some(id);
+    let (bg, border, fg) = if active {
+        (active_bg, dot_col, pal.ink_primary)
+    } else if hov {
+        (pal.bg_hover, pal.border_strong, pal.ink_primary)
+    } else {
+        (pal.bg_track, pal.border_subtle, pal.ink_secondary)
+    };
+    surf.round_rect(
+        rect,
+        11.0 * s,
+        Some((bg, 0.94)),
+        Some((border, 1.0 * s, if active || hov { 0.85 } else { 0.55 })),
+    );
+    surf.fill_circle(
+        rect.left as f32 + 10.5 * s,
+        (rect.top + rect.bottom) as f32 * 0.5,
+        3.1 * s,
+        dot_col,
+        0.95,
+    );
+    if m.focus_btn == Some(id) {
+        draw_focus_ring(surf, rect, 11.0 * s, s, pal);
+    }
+    txt.draw_text(
+        label,
+        RectI::new(
+            rect.left + sc(15),
+            rect.top,
+            rect.right - sc(4),
+            rect.bottom,
+        ),
+        TextStyle::MicroBold,
+        fg,
+        TextAlign::Center,
+        false,
+    );
+}
+
+/// Renders the upper-right RAM A/B audition pill(s) inside the Control acoustic bay.
+pub fn paint_audition_bar(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    stage_r: RectI,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let sc = |v: i32| scale_px(v, dpi);
+    let str_t = deck_strings(m.lang);
+    let top = stage_r.top + sc(12);
+    let bot = stage_r.top + sc(36);
+    let right = stage_r.right - sc(12);
+
+    match m.audition {
+        AuditionUi::Idle => {
+            draw_audition_pill(
+                m,
+                surf,
+                txt,
+                hits,
+                BtnId::MicAudition,
+                RectI::new(right - sc(86), top, right, bot),
+                str_t.act_test_mic,
+                false,
+                pal.wave_cobalt,
+                pal.accent_soft,
+                dpi,
+                pal,
+            );
+        }
+        AuditionUi::Recording { .. } => {
+            draw_audition_pill(
+                m,
+                surf,
+                txt,
+                hits,
+                BtnId::MicAudition,
+                RectI::new(right - sc(78), top, right, bot),
+                str_t.act_done_rec,
+                true,
+                pal.danger_accent,
+                pal.danger_soft,
+                dpi,
+                pal,
+            );
+        }
+        AuditionUi::Ready { .. }
+        | AuditionUi::PlayingRaw { .. }
+        | AuditionUi::PlayingClean { .. } => {
+            let playing_raw = matches!(m.audition, AuditionUi::PlayingRaw { .. });
+            let playing_clean = matches!(m.audition, AuditionUi::PlayingClean { .. });
+            let gap = sc(6);
+            let r_rec = RectI::new(right - sc(72), top, right, bot);
+            let r_clean = RectI::new(r_rec.left - gap - sc(78), top, r_rec.left - gap, bot);
+            let r_raw = RectI::new(r_clean.left - gap - sc(66), top, r_clean.left - gap, bot);
+
+            draw_audition_pill(
+                m,
+                surf,
+                txt,
+                hits,
+                BtnId::AuditionPlayRaw,
+                r_raw,
+                if playing_raw {
+                    str_t.act_stop_test
+                } else {
+                    str_t.act_play_raw
+                },
+                playing_raw,
+                pal.warn_accent,
+                pal.warn_fill,
+                dpi,
+                pal,
+            );
+            draw_audition_pill(
+                m,
+                surf,
+                txt,
+                hits,
+                BtnId::AuditionPlayClean,
+                r_clean,
+                if playing_clean {
+                    str_t.act_stop_test
+                } else {
+                    str_t.act_play_clean
+                },
+                playing_clean,
+                pal.ok_accent,
+                pal.ok_fill,
+                dpi,
+                pal,
+            );
+            draw_audition_pill(
+                m,
+                surf,
+                txt,
+                hits,
+                BtnId::MicAudition,
+                r_rec,
+                str_t.act_re_record,
+                false,
+                pal.wave_cobalt,
+                pal.accent_soft,
+                dpi,
+                pal,
+            );
+        }
     }
 }

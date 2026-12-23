@@ -230,8 +230,11 @@ foreach ($extra in 'install_vst.ps1', 'auto_eqapo_mic.ps1', 'Install-AudioGuard-
 }
 Write-Host "[OK] Installed AudioGuard Desktop -> $deckTarget" -ForegroundColor Green
 
-# 2. Initialize cross-session IPC folder (C:\Users\Public\AudioGuard)
+# 2. Initialize cross-session IPC folder (C:\Users\Public\AudioGuard) + grant LOCAL SERVICE access for audiodg.exe
 New-Item -ItemType Directory -Force -Path $IpcDir | Out-Null
+try {
+    & icacls.exe $IpcDir /grant '*S-1-5-19:(OI)(CI)M' '*S-1-5-32-545:(OI)(CI)M' /Q 2>$null | Out-Null
+} catch {}
 $stateFile = Join-Path $IpcDir 'live_state.bin'
 if (-not (Test-Path -LiteralPath $stateFile)) {
     $prevIpc = $env:AUDIOGUARD_IPC_DIR
@@ -273,6 +276,10 @@ if (-not $ObsOnly) {
         New-Item -ItemType Directory -Force -Path $eqCfgDir | Out-Null
 
         $installedDll = Copy-VstBundle $binDir $modelDir $eqVstDir
+        # Ensure audiodg.exe (NT AUTHORITY\LOCAL SERVICE / Users) always has Read+Execute on DLL & ONNX weights
+        try {
+            & icacls.exe $eqVstDir /grant '*S-1-5-19:(OI)(CI)RX' '*S-1-5-32-545:(OI)(CI)RX' /Q 2>$null | Out-Null
+        } catch {}
 
         $agCfgPath = Join-Path $eqCfgDir 'audioguard.txt'
         $agCfgLines = @(
@@ -281,7 +288,7 @@ if (-not $ObsOnly) {
             '# Scoped strictly to Stage: capture so playback speakers and headphones are never processed.',
             'Stage: capture',
             "Device: $DeviceFilter",
-            "VSTPlugin: Library `"$installedDll`""
+            'VSTPlugin: Library audioguard_vst.dll'
         )
         [System.IO.File]::WriteAllText($agCfgPath, ($agCfgLines -join "`r`n") + "`r`n", $Utf8NoBom)
 
@@ -297,6 +304,11 @@ if (-not $ObsOnly) {
         }
 
         $cleanBody = Remove-AudioGuardBlock $existingText
+        # Equalizer APO's untouched stock demo applies `Preamp: -6 dB` + `example.txt` (+4 dB bass) to capture mics too;
+        # scope stock demo strictly to playback (`Stage: post-mix`) so the mic runs at clean 0 dB unity gain.
+        if ((-not [string]::IsNullOrWhiteSpace($cleanBody)) -and ($cleanBody -notmatch '(?mi)^\s*Stage\s*:') -and ($cleanBody -match '(?mi)^\s*Include\s*:\s*example\.txt')) {
+            $cleanBody = "Stage: post-mix`r`n$cleanBody"
+        }
         $agBlock = "$BlockStart`r`nInclude: audioguard.txt`r`n$BlockEnd`r`n"
         $newConfig = if ([string]::IsNullOrEmpty($cleanBody)) {
             $agBlock
@@ -304,6 +316,9 @@ if (-not $ObsOnly) {
             "$cleanBody`r`n`r`n$agBlock"
         }
         [System.IO.File]::WriteAllText($mainCfgPath, $newConfig, $Utf8NoBom)
+        try {
+            & icacls.exe $eqCfgDir /grant '*S-1-5-19:(OI)(CI)R' '*S-1-5-32-545:(OI)(CI)R' /Q 2>$null | Out-Null
+        } catch {}
         $eqInstalled = $true
 
         Write-Host "[OK] Installed VST2 plugin -> $installedDll" -ForegroundColor Green

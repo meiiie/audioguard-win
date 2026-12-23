@@ -21,21 +21,35 @@ try {
         }
     }
 
-    cargo fmt --all -- --check
-    if ($LASTEXITCODE -ne 0) { throw "vst cargo fmt failed" }
-    cargo clippy --all-targets --locked -- -D warnings
-    if ($LASTEXITCODE -ne 0) { throw "vst cargo clippy failed" }
-    cargo test --release --all-targets --locked
-    if ($LASTEXITCODE -ne 0) { throw "vst cargo test failed" }
-    cargo build --release --locked
-    if ($LASTEXITCODE -ne 0) { throw "vst cargo build --release failed" }
+    $prevRustFlags = $env:RUSTFLAGS
+    $env:RUSTFLAGS = if ([string]::IsNullOrWhiteSpace($prevRustFlags)) {
+        '-C target-feature=+crt-static'
+    } else {
+        "$prevRustFlags -C target-feature=+crt-static"
+    }
+    try {
+        cargo fmt --all -- --check
+        if ($LASTEXITCODE -ne 0) { throw "vst cargo fmt failed" }
+        cargo clippy --all-targets --locked -- -D warnings
+        if ($LASTEXITCODE -ne 0) { throw "vst cargo clippy failed" }
+        cargo test --release --all-targets --locked
+        if ($LASTEXITCODE -ne 0) { throw "vst cargo test failed" }
+        cargo build --release --locked
+        if ($LASTEXITCODE -ne 0) { throw "vst cargo build --release failed" }
+    } finally {
+        if ($null -eq $prevRustFlags) {
+            Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+        } else {
+            $env:RUSTFLAGS = $prevRustFlags
+        }
+    }
 
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/audioguard_vst.dll') -Destination (Join-Path $outDir 'audioguard_vst.dll') -Force
     Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/audioguard_deck.exe') -Destination (Join-Path $outDir 'audioguard_deck.exe') -Force
     Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/AudioGuardSetup.exe') -Destination (Join-Path $outDir 'AudioGuardSetup.exe') -Force
     Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/vst_bench.exe') -Destination (Join-Path $outDir 'vst_bench.exe') -Force
-    foreach ($script in 'Install-AudioGuard-VST.cmd','Uninstall-AudioGuard-VST.cmd','install_vst.ps1','uninstall_vst.ps1','quick_install.ps1','README.md') {
+    foreach ($script in 'Install-AudioGuard-VST.cmd','Uninstall-AudioGuard-VST.cmd','install_vst.ps1','auto_eqapo_mic.ps1','uninstall_vst.ps1','quick_install.ps1','README.md') {
         $srcScript = Join-Path $vstDir $script
         if (Test-Path -LiteralPath $srcScript) {
             Copy-Item -LiteralPath $srcScript -Destination (Join-Path $outDir $script) -Force

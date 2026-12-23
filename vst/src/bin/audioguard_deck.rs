@@ -157,45 +157,40 @@ impl DeckShell {
                     unsafe { ShowWindow(self.main_hwnd, SW_HIDE) };
                 }
             }
-            DeckEffect::AutoSetupAll => {
-                self.actions.spawn(
-                    SetupAction::AutoSetupAll,
-                    self.app_dir.clone(),
-                    self.model.lang,
-                );
-            }
-            DeckEffect::VerifyOrInstallModels => {
-                self.actions.spawn(
-                    SetupAction::VerifyOrInstallModels,
-                    self.app_dir.clone(),
-                    self.model.lang,
-                );
-            }
-            DeckEffect::DriverAction => {
-                self.actions.spawn(
-                    SetupAction::DriverAction,
-                    self.app_dir.clone(),
-                    self.model.lang,
-                );
-            }
-            DeckEffect::ConnectFilter => {
-                self.actions.spawn(
-                    SetupAction::ConnectFilter,
-                    self.app_dir.clone(),
-                    self.model.lang,
-                );
+            DeckEffect::AutoSetupAll
+            | DeckEffect::VerifyOrInstallModels
+            | DeckEffect::DriverAction
+            | DeckEffect::ConnectFilter => {
+                let act = match fx {
+                    DeckEffect::AutoSetupAll => SetupAction::AutoSetupAll,
+                    DeckEffect::VerifyOrInstallModels => SetupAction::VerifyOrInstallModels,
+                    DeckEffect::DriverAction => SetupAction::DriverAction,
+                    _ => SetupAction::ConnectFilter,
+                };
+                self.actions
+                    .spawn(act, self.app_dir.clone(), self.model.lang);
             }
             DeckEffect::ToggleMicAudition => {
                 if let Some(ref mic) = self.live_mic {
                     mic.set_control(self.model.control);
-                    mic.toggle_audition();
+                    mic.toggle_record();
                 }
             }
-            DeckEffect::QuitApp => {
-                if !self.main_hwnd.is_null() {
-                    unsafe { DestroyWindow(self.main_hwnd) };
+            DeckEffect::ToggleAuditionPlayRaw => {
+                if let Some(ref mic) = self.live_mic {
+                    mic.toggle_play_raw();
                 }
             }
+            DeckEffect::ToggleAuditionPlayClean => {
+                if let Some(ref mic) = self.live_mic {
+                    mic.set_control(self.model.control);
+                    mic.toggle_play_clean();
+                }
+            }
+            DeckEffect::QuitApp if !self.main_hwnd.is_null() => unsafe {
+                DestroyWindow(self.main_hwnd);
+            },
+            DeckEffect::QuitApp => {}
         }
     }
 
@@ -254,6 +249,7 @@ impl DeckShell {
             self.reduced_motion,
             telem,
             self.live_mic.as_ref(),
+            self.model.audition,
         );
         if let Some(name) = mic_name
             && name != self.model.mic_name

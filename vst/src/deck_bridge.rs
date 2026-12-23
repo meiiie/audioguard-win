@@ -2,10 +2,13 @@
 //! live telemetry frame assembly (VST IPC vs local real-time microphone monitor)
 //! and Windows system-tray icon lifecycle.
 
+use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+
+use audio_core::{Frame, HOP};
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Shell::{
@@ -90,6 +93,24 @@ pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
             "Auto-selecting default microphone (Microphone Array)...".into()
         };
     }
+    if args.iter().any(|a| a == "--demo-audition-ready") {
+        model.audition = AuditionUi::Ready {
+            duration_s: 6.4,
+            cut_db: 18.6,
+        };
+        model.has_engine = true;
+        model.wave.voice_amp = 0.56;
+        model.wave.noise_amp = 0.24;
+    }
+    if args.iter().any(|a| a == "--demo-audition-clean") {
+        model.audition = AuditionUi::PlayingClean {
+            duration_s: 6.4,
+            cut_db: 18.6,
+        };
+        model.has_engine = true;
+        model.wave.voice_amp = 0.72;
+        model.wave.noise_amp = 0.14;
+    }
     if args.iter().any(|a| a == "--demo-live") {
         model.vst_live = true;
         model.wave.voice_amp = 0.78;
@@ -107,8 +128,31 @@ pub fn sample_live_frame(
     reduced_motion: bool,
     telem: Option<LiveTelemetry>,
     live_mic: Option<&LiveMicMonitor>,
+    cur_audition: AuditionUi,
 ) -> (LiveFrame, Option<String>) {
     let rm = reduced_motion || !visible;
+    let mic_snap = live_mic.map(LiveMicMonitor::snapshot);
+    let mic_aud = mic_snap
+        .as_ref()
+        .map_or(cur_audition, |s| match s.audition {
+            AuditionState::Idle => AuditionUi::Idle,
+            AuditionState::Recording { elapsed_s, max_s } => {
+                AuditionUi::Recording { elapsed_s, max_s }
+            }
+            AuditionState::Ready { duration_s, cut_db } => AuditionUi::Ready { duration_s, cut_db },
+            AuditionState::PlayingRaw {
+                duration_s, cut_db, ..
+            } => AuditionUi::PlayingRaw { duration_s, cut_db },
+            AuditionState::PlayingClean {
+                duration_s, cut_db, ..
+            } => AuditionUi::PlayingClean { duration_s, cut_db },
+        });
+    let aud_active = matches!(
+        mic_aud,
+        AuditionUi::Recording { .. }
+            | AuditionUi::PlayingRaw { .. }
+            | AuditionUi::PlayingClean { .. }
+    );
     if demo_live {
         let t = poll_count as f32 * 0.12;
         let p = (0.46 + 0.36 * t.sin().abs() + 0.14 * (t * 2.3).cos().abs()).min(0.95);
@@ -123,15 +167,16 @@ pub fn sample_live_frame(
                 proc_ms: 2.1,
                 bands: [0.0; 37],
                 has_real_bands: false,
+                has_engine: true,
                 source: AudioSource::VstLive,
-                audition: AuditionUi::Idle,
+                audition: mic_aud,
                 reduced_motion: rm,
             },
             None,
         );
     }
 
-    if let Some(t) = telem {
+    if !aud_active && let Some(t) = telem {
         let in_db = if t.in_peak > 1e-5 {
             (20.0 * t.in_peak.log10()).clamp(-72.0, 0.0)
         } else {
@@ -153,22 +198,16 @@ pub fn sample_live_frame(
                 proc_ms: 0.0,
                 bands: [0.0; 37],
                 has_real_bands: false,
+                has_engine: t.has_models,
                 source: AudioSource::VstLive,
-                audition: AuditionUi::Idle,
+                audition: mic_aud,
                 reduced_motion: rm,
             },
             None,
         );
     }
 
-    if let Some(mic) = live_mic {
-        let snap = mic.snapshot();
-        let aud = match snap.audition {
-            AuditionState::Idle => AuditionUi::Idle,
-            AuditionState::Recording { remaining_s, .. } => AuditionUi::Recording { remaining_s },
-            AuditionState::PlayingRaw { .. } => AuditionUi::PlayingRaw,
-            AuditionState::PlayingClean { .. } => AuditionUi::PlayingClean,
-        };
+    if let Some(snap) = mic_snap {
         let mic_name = (!snap.mic_name.is_empty()).then_some(snap.mic_name);
         return (
             LiveFrame {
@@ -180,13 +219,14 @@ pub fn sample_live_frame(
                 reduction_db: snap.reduction_db,
                 proc_ms: snap.proc_ms,
                 bands: snap.bands,
-                has_real_bands: snap.mic_active || aud != AuditionUi::Idle,
+                has_real_bands: snap.mic_active || aud_active,
+                has_engine: snap.has_engine,
                 source: if snap.mic_active {
                     AudioSource::LocalMic
                 } else {
                     AudioSource::Idle
                 },
-                audition: aud,
+                audition: mic_aud,
                 reduced_motion: rm,
             },
             mic_name,
@@ -196,6 +236,7 @@ pub fn sample_live_frame(
     (
         LiveFrame {
             dt,
+            audition: cur_audition,
             reduced_motion: rm,
             ..LiveFrame::default()
         },
@@ -277,6 +318,115 @@ impl TrayController {
             self.tray_icon = ptr::null_mut();
         }
     }
+}
+
+pub const SPECTRUM_BANDS: usize = 37;
+const BRIDGE_SR: f32 = 48_000.0;
+
+#[repr(C)]
+struct WaveInCapsW {
+    w_mid: u16,
+    w_pid: u16,
+    v_driver_version: u32,
+    sz_pname: [u16; 32],
+    dw_formats: u32,
+    w_channels: u16,
+    w_reserved1: u16,
+}
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn waveInGetNumDevs() -> u32;
+    fn waveInGetDevCapsW(u_device_id: usize, pwic: *mut WaveInCapsW, cbwic: u32) -> u32;
+}
+
+/// Queries the active default Windows capture microphone name.
+pub fn query_default_mic_name() -> Option<String> {
+    unsafe {
+        if waveInGetNumDevs() == 0 {
+            return None;
+        }
+        let mut caps: WaveInCapsW = std::mem::zeroed();
+        if waveInGetDevCapsW(0, &mut caps, std::mem::size_of::<WaveInCapsW>() as u32) != 0 {
+            return None;
+        }
+        let len = caps
+            .sz_pname
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(caps.sz_pname.len());
+        let raw = String::from_utf16_lossy(&caps.sz_pname[..len]);
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+}
+
+struct SpectrumLut {
+    hann: [f32; HOP],
+    coeffs: [f32; SPECTRUM_BANDS],
+}
+
+static SPEC_LUT: OnceLock<SpectrumLut> = OnceLock::new();
+
+fn spec_lut() -> &'static SpectrumLut {
+    SPEC_LUT.get_or_init(|| {
+        let mut hann = [0.0f32; HOP];
+        for (i, slot) in hann.iter_mut().enumerate() {
+            *slot = 0.5 - 0.5 * (TAU * i as f32 / (HOP - 1) as f32).cos();
+        }
+        let mut coeffs = [0.0f32; SPECTRUM_BANDS];
+        let f_min = 85.0f32;
+        let ratio = 7_600.0f32 / f_min;
+        for (b, slot) in coeffs.iter_mut().enumerate() {
+            let hz = f_min * ratio.powf(b as f32 / (SPECTRUM_BANDS - 1) as f32);
+            *slot = 2.0 * (TAU * hz / BRIDGE_SR).cos();
+        }
+        SpectrumLut { hann, coeffs }
+    })
+}
+
+/// Computes 37 real log-spaced acoustic band energies (`85 Hz .. 7.6 kHz`) in `0.0..=1.0`.
+pub fn compute_37_bands(frame: &Frame) -> [f32; SPECTRUM_BANDS] {
+    let lut = spec_lut();
+    let mut win = [0.0f32; HOP];
+    for i in 0..HOP {
+        win[i] = frame[i] * lut.hann[i];
+    }
+    let mut out = [0.0f32; SPECTRUM_BANDS];
+    let norm = 2.0 / (HOP as f32 * 0.5);
+    for (b, &coeff) in lut.coeffs.iter().enumerate() {
+        let mut s1 = 0.0f32;
+        let mut s2 = 0.0f32;
+        for &x in &win {
+            let s0 = x + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        let mag2 = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
+        let db = 20.0 * (mag2.sqrt() * norm + 1e-6).log10();
+        out[b] = ((db + 56.0) / 48.0).clamp(0.0, 1.0);
+    }
+    out
+}
+
+#[inline]
+pub fn rms_db(frame: &Frame) -> (f32, f32) {
+    let mut peak = 0.0f32;
+    let mut sum2 = 0.0f32;
+    for &s in frame {
+        let a = s.abs();
+        if a > peak {
+            peak = a;
+        }
+        sum2 += s * s;
+    }
+    let rms = (sum2 / HOP as f32).sqrt();
+    let db = if rms <= 1e-5 {
+        -72.0
+    } else {
+        (20.0 * rms.log10()).clamp(-72.0, 0.0)
+    };
+    (peak, db)
 }
 
 #[link(name = "advapi32")]

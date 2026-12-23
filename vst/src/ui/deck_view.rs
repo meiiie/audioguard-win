@@ -2,7 +2,9 @@
 
 use super::brand::{NekoPose, draw_neko_mark, natural_blink_envelope};
 use super::color::{Palette, Rgb};
-use super::deck_onboarding::{paint_setup, paint_utility_header, paint_welcome};
+use super::deck_onboarding::{
+    paint_audition_bar, paint_setup, paint_utility_header, paint_welcome,
+};
 use super::i18n::deck_strings;
 use super::state::{AudioSource, AuditionUi, BtnId, DeckModel, View, att_index};
 use super::surface::{RectI, Surface};
@@ -179,9 +181,9 @@ fn paint_control(
 
     let wave_mode = match m.audition {
         AuditionUi::Recording { .. } => WaveVisualMode::ActiveBalanced,
-        AuditionUi::PlayingRaw => WaveVisualMode::Paused,
-        AuditionUi::PlayingClean => WaveVisualMode::ActiveVoice,
-        AuditionUi::Idle => {
+        AuditionUi::PlayingRaw { .. } => WaveVisualMode::Paused,
+        AuditionUi::PlayingClean { .. } => WaveVisualMode::ActiveVoice,
+        AuditionUi::Idle | AuditionUi::Ready { .. } => {
             if m.control.muted {
                 WaveVisualMode::Muted
             } else if !m.control.enabled {
@@ -210,7 +212,13 @@ fn paint_control(
     );
 
     // Signature The Wiii Lab Charcoal Atelier micro-Neko medallion (AAA contrast on BOTH Dark & Light!)
-    let neko_pose = if m.audition == AuditionUi::Idle && (m.control.muted || !m.control.enabled) {
+    let aud_busy = matches!(
+        m.audition,
+        AuditionUi::Recording { .. }
+            | AuditionUi::PlayingRaw { .. }
+            | AuditionUi::PlayingClean { .. }
+    );
+    let neko_pose = if !aud_busy && (m.control.muted || !m.control.enabled) {
         NekoPose::Nap
     } else {
         NekoPose::Peek
@@ -219,9 +227,9 @@ fn paint_control(
     let neko_cy = stage_r.top as f32 + 24.0 * s;
     let neko_ring = match m.audition {
         AuditionUi::Recording { .. } => pal.danger_accent,
-        AuditionUi::PlayingRaw => pal.warn_accent,
-        AuditionUi::PlayingClean => pal.ok_accent,
-        AuditionUi::Idle => {
+        AuditionUi::PlayingRaw { .. } => pal.warn_accent,
+        AuditionUi::PlayingClean { .. } => pal.ok_accent,
+        AuditionUi::Idle | AuditionUi::Ready { .. } => {
             if m.control.muted {
                 pal.danger_accent
             } else if !m.control.enabled {
@@ -244,103 +252,75 @@ fn paint_control(
         0.98,
     );
 
-    // 1-click RAM-only live A/B mic audition pill in upper-right of acoustic bay
-    let aud_r = RectI::new(
-        stage_r.right - sc(86),
-        stage_r.top + sc(12),
-        stage_r.right - sc(12),
-        stage_r.top + sc(36),
-    );
-    hits.push(HitTarget {
-        id: BtnId::MicAudition,
-        rect: aud_r,
-    });
-    let aud_active = m.audition != AuditionUi::Idle;
-    let aud_hov = m.hover_btn == Some(BtnId::MicAudition);
-    let (aud_bg, aud_border, aud_fg, aud_dot) = if aud_active {
-        let dot = match m.audition {
-            AuditionUi::Recording { .. } => pal.danger_accent,
-            AuditionUi::PlayingRaw => pal.warn_accent,
-            _ => pal.ok_accent,
-        };
-        (pal.accent_soft, dot, pal.ink_primary, dot)
-    } else if aud_hov {
-        (
-            pal.bg_hover,
-            pal.border_strong,
-            pal.ink_primary,
-            pal.wave_cobalt,
-        )
-    } else {
-        (
-            pal.bg_track,
-            pal.border_subtle,
-            pal.ink_secondary,
-            pal.wave_cobalt,
-        )
-    };
-    surf.round_rect(
-        aud_r,
-        11.0 * s,
-        Some((aud_bg, 0.92)),
-        Some((
-            aud_border,
-            1.0 * s,
-            if aud_active || aud_hov { 0.85 } else { 0.55 },
-        )),
-    );
-    surf.fill_circle(
-        aud_r.left as f32 + 11.0 * s,
-        (aud_r.top + aud_r.bottom) as f32 * 0.5,
-        3.2 * s,
-        aud_dot,
-        0.95,
-    );
-    if m.focus_btn == Some(BtnId::MicAudition) {
-        draw_focus_ring(surf, aud_r, 11.0 * s, s, pal);
-    }
-    txt.draw_text(
-        if aud_active {
-            str_t.act_stop_test
-        } else {
-            str_t.act_test_mic
-        },
-        RectI::new(
-            aud_r.left + sc(16),
-            aud_r.top,
-            aud_r.right - sc(4),
-            aud_r.bottom,
-        ),
-        TextStyle::MicroBold,
-        aud_fg,
-        TextAlign::Center,
-        false,
-    );
+    paint_audition_bar(m, surf, txt, hits, stage_r, dpi, pal);
 
+    let vi = m.lang == super::i18n::Lang::Vi;
     let (status_title, status_col, status_sub_owned): (&str, Rgb, String) = match m.audition {
-        AuditionUi::Recording { remaining_s } => {
-            let sub = if m.lang == super::i18n::Lang::Vi {
+        AuditionUi::Recording { elapsed_s, max_s } => {
+            let sub = if vi {
                 format!(
-                    "Hãy nói bình thường · Còn {:.1} giây (chỉ lưu RAM)",
-                    remaining_s
+                    "Nói thoải mái · {:.1}s / {:.0}s · Nhấn 'Xong' khi thu xong",
+                    elapsed_s, max_s
                 )
             } else {
-                format!("Speak normally · {:.1} s left (RAM only)", remaining_s)
+                format!(
+                    "Speak freely · {:.1}s / {:.0}s · Click 'Done' when finished",
+                    elapsed_s, max_s
+                )
             };
             (str_t.audition_rec_title, pal.danger_ink, sub)
         }
-        AuditionUi::PlayingRaw => (
+        AuditionUi::Ready { duration_s, cut_db } => {
+            if !m.has_engine {
+                (
+                    str_t.audition_no_model_title,
+                    pal.warn_ink,
+                    str_t.audition_no_model_sub.to_string(),
+                )
+            } else {
+                let sub = if vi {
+                    format!(
+                        "Đã thu {:.1}s · Giảm {:.1} dB · Bấm 'Gốc' hoặc 'Đã lọc' ở trên",
+                        duration_s, cut_db
+                    )
+                } else {
+                    format!(
+                        "Recorded {:.1}s · Cut {:.1} dB · Click 'Raw' or 'Filtered' above",
+                        duration_s, cut_db
+                    )
+                };
+                (str_t.audition_ready_title, pal.ink_primary, sub)
+            }
+        }
+        AuditionUi::PlayingRaw { .. } => (
             str_t.audition_raw_title,
             pal.warn_ink,
             str_t.audition_raw_sub.to_string(),
         ),
-        AuditionUi::PlayingClean => (
-            str_t.audition_clean_title,
-            pal.ok_ink,
-            str_t.audition_clean_sub.to_string(),
-        ),
+        AuditionUi::PlayingClean { cut_db, .. } => {
+            let sub = if !m.has_engine {
+                str_t.audition_no_model_sub.to_string()
+            } else if vi {
+                format!(
+                    "Đã lọc giảm {:.1} dB so với bản gốc (đổi chế độ để so sánh)",
+                    cut_db
+                )
+            } else {
+                format!(
+                    "Reduced {:.1} dB vs raw (switch mode & replay to compare)",
+                    cut_db
+                )
+            };
+            (str_t.audition_clean_title, pal.ok_ink, sub)
+        }
         AuditionUi::Idle => {
-            if m.control.muted {
+            if !m.has_engine && !m.control.muted {
+                (
+                    str_t.audition_no_model_title,
+                    pal.warn_ink,
+                    str_t.audition_no_model_sub.to_string(),
+                )
+            } else if m.control.muted {
                 (
                     str_t.status_muted,
                     pal.danger_ink,
@@ -595,6 +575,8 @@ fn paint_control(
             Some(BtnId::ToggleTheme) => str_t.toggle_theme_tip,
             Some(BtnId::ToggleLang) => str_t.toggle_lang_tip,
             Some(BtnId::MicAudition) => str_t.hint_test_mic,
+            Some(BtnId::AuditionPlayRaw) => str_t.hint_play_raw,
+            Some(BtnId::AuditionPlayClean) => str_t.hint_play_clean,
             Some(BtnId::ToggleFilter) => str_t.hint_filter,
             Some(BtnId::ToggleMute) => str_t.hint_mute,
             Some(BtnId::HideTray) => str_t.hint_hide,

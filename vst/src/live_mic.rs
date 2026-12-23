@@ -6,24 +6,29 @@
 //! is closed immediately whenever the window is hidden, muted, or playing back A/B audio
 //! (eliminating acoustic feedback on laptop speakers).
 
-use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use audio_core::{Frame, HOP};
 
+use crate::deck_bridge::{SPECTRUM_BANDS, compute_37_bands, query_default_mic_name, rms_db};
 use crate::dfn3_ll::{Dfn3Engine, ShieldMode};
 use crate::ipc::LiveControlState;
 use crate::setup_actions::find_local_models_dir;
 
-pub const SPECTRUM_BANDS: usize = 37;
 const SAMPLE_RATE: u32 = 48_000;
-const AUDITION_HOPS: usize = 350; // 3.5 seconds @ 10 ms/hop
+const AUDITION_MAX_HOPS: usize = 1_500; // Up to 15.0 seconds @ 10 ms/hop (RAM-only, ~1.44 MB)
 const NUM_BUFS: usize = 4;
+
+const CMD_NONE: u8 = 0;
+const CMD_RECORD: u8 = 1;
+const CMD_PLAY_RAW: u8 = 2;
+const CMD_PLAY_CLEAN: u8 = 3;
+const CMD_STOP: u8 = 4;
 
 const WAVE_FORMAT_PCM: u16 = 1;
 const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
@@ -57,21 +62,8 @@ struct WaveHdr {
     reserved: usize,
 }
 
-#[repr(C)]
-struct WaveInCapsW {
-    w_mid: u16,
-    w_pid: u16,
-    v_driver_version: u32,
-    sz_pname: [u16; 32],
-    dw_formats: u32,
-    w_channels: u16,
-    w_reserved1: u16,
-}
-
 #[link(name = "winmm")]
 unsafe extern "system" {
-    fn waveInGetNumDevs() -> u32;
-    fn waveInGetDevCapsW(u_device_id: usize, pwic: *mut WaveInCapsW, cbwic: u32) -> MmResult;
     fn waveInOpen(
         phwi: *mut HWaveIn,
         u_device_id: u32,
@@ -115,108 +107,27 @@ fn pcm_48k_mono() -> WaveFormatEx {
     }
 }
 
-/// Queries the active default Windows capture microphone name (truncated cleanly if needed).
-pub fn query_default_mic_name() -> Option<String> {
-    unsafe {
-        if waveInGetNumDevs() == 0 {
-            return None;
-        }
-        let mut caps: WaveInCapsW = std::mem::zeroed();
-        if waveInGetDevCapsW(0, &mut caps, std::mem::size_of::<WaveInCapsW>() as u32) != 0 {
-            return None;
-        }
-        let len = caps
-            .sz_pname
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(caps.sz_pname.len());
-        let raw = String::from_utf16_lossy(&caps.sz_pname[..len]);
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    }
-}
-
-struct SpectrumLut {
-    hann: [f32; HOP],
-    coeffs: [f32; SPECTRUM_BANDS],
-}
-
-static SPEC_LUT: OnceLock<SpectrumLut> = OnceLock::new();
-
-fn spec_lut() -> &'static SpectrumLut {
-    SPEC_LUT.get_or_init(|| {
-        let mut hann = [0.0f32; HOP];
-        for (i, slot) in hann.iter_mut().enumerate() {
-            *slot = 0.5 - 0.5 * (TAU * i as f32 / (HOP - 1) as f32).cos();
-        }
-        let mut coeffs = [0.0f32; SPECTRUM_BANDS];
-        let f_min = 85.0f32;
-        let f_max = 7_600.0f32;
-        let ratio = f_max / f_min;
-        for (b, slot) in coeffs.iter_mut().enumerate() {
-            let frac = b as f32 / (SPECTRUM_BANDS - 1) as f32;
-            let hz = f_min * ratio.powf(frac);
-            *slot = 2.0 * (TAU * hz / SAMPLE_RATE as f32).cos();
-        }
-        SpectrumLut { hann, coeffs }
-    })
-}
-
-/// Computes 37 real log-spaced acoustic band energies (`85 Hz .. 7.6 kHz`) in `0.0..=1.0`.
-pub fn compute_37_bands(frame: &Frame) -> [f32; SPECTRUM_BANDS] {
-    let lut = spec_lut();
-    let mut win = [0.0f32; HOP];
-    for i in 0..HOP {
-        win[i] = frame[i] * lut.hann[i];
-    }
-    let mut out = [0.0f32; SPECTRUM_BANDS];
-    let norm = 2.0 / (HOP as f32 * 0.5);
-    for (b, &coeff) in lut.coeffs.iter().enumerate() {
-        let mut s1 = 0.0f32;
-        let mut s2 = 0.0f32;
-        for &x in &win {
-            let s0 = x + coeff * s1 - s2;
-            s2 = s1;
-            s1 = s0;
-        }
-        let mag2 = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
-        let amp = mag2.sqrt() * norm;
-        let db = 20.0 * (amp + 1e-6).log10();
-        out[b] = ((db + 56.0) / 48.0).clamp(0.0, 1.0);
-    }
-    out
-}
-
-#[inline]
-fn rms_db(frame: &Frame) -> (f32, f32) {
-    let mut peak = 0.0f32;
-    let mut sum2 = 0.0f32;
-    for &s in frame {
-        let a = s.abs();
-        if a > peak {
-            peak = a;
-        }
-        sum2 += s * s;
-    }
-    let rms = (sum2 / HOP as f32).sqrt();
-    let db = if rms <= 1e-5 {
-        -72.0
-    } else {
-        (20.0 * rms.log10()).clamp(-72.0, 0.0)
-    };
-    (peak, db)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AuditionState {
     Idle,
-    Recording { progress: f32, remaining_s: f32 },
-    PlayingRaw { progress: f32 },
-    PlayingClean { progress: f32 },
+    Recording {
+        elapsed_s: f32,
+        max_s: f32,
+    },
+    Ready {
+        duration_s: f32,
+        cut_db: f32,
+    },
+    PlayingRaw {
+        progress: f32,
+        duration_s: f32,
+        cut_db: f32,
+    },
+    PlayingClean {
+        progress: f32,
+        duration_s: f32,
+        cut_db: f32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -255,8 +166,7 @@ impl Default for LiveMicSnapshot {
 struct SharedState {
     stop: AtomicBool,
     want_capture: AtomicBool,
-    audition_req: AtomicBool,
-    audition_cancel: AtomicBool,
+    audition_cmd: AtomicU8,
     control: Mutex<LiveControlState>,
     snap: Mutex<LiveMicSnapshot>,
 }
@@ -276,8 +186,7 @@ impl LiveMicMonitor {
         let shared = Arc::new(SharedState {
             stop: AtomicBool::new(false),
             want_capture: AtomicBool::new(false),
-            audition_req: AtomicBool::new(false),
-            audition_cancel: AtomicBool::new(false),
+            audition_cmd: AtomicU8::new(CMD_NONE),
             control: Mutex::new(initial_control),
             snap: Mutex::new(init_snap),
         });
@@ -302,20 +211,49 @@ impl LiveMicMonitor {
         }
     }
 
-    pub fn toggle_audition(&self) {
-        let is_idle = self
+    pub fn toggle_record(&self) {
+        let cur = self
             .shared
             .snap
             .lock()
-            .map(|g| matches!(g.audition, AuditionState::Idle))
-            .unwrap_or(true);
-        if is_idle {
-            self.shared.audition_cancel.store(false, Ordering::Relaxed);
-            self.shared.audition_req.store(true, Ordering::Relaxed);
+            .map(|g| g.audition)
+            .unwrap_or(AuditionState::Idle);
+        let cmd = if matches!(cur, AuditionState::Recording { .. }) {
+            CMD_STOP
         } else {
-            self.shared.audition_req.store(false, Ordering::Relaxed);
-            self.shared.audition_cancel.store(true, Ordering::Relaxed);
-        }
+            CMD_RECORD
+        };
+        self.shared.audition_cmd.store(cmd, Ordering::Release);
+    }
+
+    pub fn toggle_play_raw(&self) {
+        let cur = self
+            .shared
+            .snap
+            .lock()
+            .map(|g| g.audition)
+            .unwrap_or(AuditionState::Idle);
+        let cmd = if matches!(cur, AuditionState::PlayingRaw { .. }) {
+            CMD_STOP
+        } else {
+            CMD_PLAY_RAW
+        };
+        self.shared.audition_cmd.store(cmd, Ordering::Release);
+    }
+
+    pub fn toggle_play_clean(&self) {
+        let cur = self
+            .shared
+            .snap
+            .lock()
+            .map(|g| g.audition)
+            .unwrap_or(AuditionState::Idle);
+        let cmd = if matches!(cur, AuditionState::PlayingClean { .. }) {
+            CMD_STOP
+        } else {
+            CMD_PLAY_CLEAN
+        };
+        self.shared.audition_cmd.store(cmd, Ordering::Release);
     }
 
     pub fn snapshot(&self) -> LiveMicSnapshot {
@@ -330,7 +268,7 @@ impl LiveMicMonitor {
 impl Drop for LiveMicMonitor {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        self.shared.audition_cancel.store(true, Ordering::Relaxed);
+        self.shared.audition_cmd.store(CMD_STOP, Ordering::Release);
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
@@ -418,10 +356,59 @@ impl Drop for WaveInSession {
     }
 }
 
+fn render_clean_take(
+    engine: &mut Option<Box<Dfn3Engine>>,
+    raw_pcm: &[i16],
+    ctrl: LiveControlState,
+) -> (Vec<i16>, f32) {
+    let n_hops = raw_pcm.len() / HOP;
+    if n_hops == 0 {
+        return (Vec::new(), 0.0);
+    }
+    let Some(eng) = engine.as_mut() else {
+        return (raw_pcm.to_vec(), 0.0);
+    };
+    eng.reset();
+    let mode = ShieldMode::from_param(ctrl.mode_param());
+    let att_db = ctrl.att_db();
+    // Prime DFN3-LL ERB/unit statistics on the recording's own initial 150 ms so hop 0 is converged.
+    let warmup = n_hops.min(15);
+    let mut fr = [0.0f32; HOP];
+    for h in 0..warmup {
+        for (dst, &s) in fr.iter_mut().zip(&raw_pcm[h * HOP..(h + 1) * HOP]) {
+            *dst = f32::from(s) * (1.0 / 32768.0);
+        }
+        let _ = eng.process_hop(&fr, mode, 1.0, att_db);
+    }
+
+    let mut clean = Vec::with_capacity(n_hops * HOP);
+    let mut in_e = 0.0f64;
+    let mut out_e = 0.0f64;
+    for h in 0..n_hops {
+        for (dst, &s) in fr.iter_mut().zip(&raw_pcm[h * HOP..(h + 1) * HOP]) {
+            let v = f32::from(s) * (1.0 / 32768.0);
+            *dst = v;
+            in_e += f64::from(v) * f64::from(v);
+        }
+        let out = eng.process_hop(&fr, mode, 1.0, att_db);
+        for &y in &out {
+            out_e += f64::from(y) * f64::from(y);
+            clean.push((y.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+        }
+    }
+    let denom = (n_hops * HOP) as f64;
+    let in_db = 10.0 * ((in_e / denom) + 1e-12).log10();
+    let out_db = 10.0 * ((out_e / denom) + 1e-12).log10();
+    let cut_db = ((in_db - out_db) as f32).clamp(0.0, 48.0);
+    (clean, cut_db)
+}
+
 fn play_pcm_blocking(
     shared: &SharedState,
     pcm_samples: &[i16],
     is_clean: bool,
+    duration_s: f32,
+    cut_db: f32,
     smooth_bands: &mut [f32; SPECTRUM_BANDS],
 ) {
     if pcm_samples.len() < HOP || shared.stop.load(Ordering::Relaxed) {
@@ -450,7 +437,9 @@ fn play_pcm_blocking(
     let started = Instant::now();
     let total_s = total_hops as f32 * 0.01;
     while (unsafe { ptr::read_volatile(&hdr.dw_flags) } & WHDR_DONE) == 0 {
-        if shared.stop.load(Ordering::Relaxed) || shared.audition_cancel.load(Ordering::Relaxed) {
+        if shared.stop.load(Ordering::Relaxed)
+            || shared.audition_cmd.load(Ordering::Acquire) != CMD_NONE
+        {
             unsafe {
                 let _ = waveOutReset(hwo);
             }
@@ -480,9 +469,17 @@ fn play_pcm_blocking(
             g.out_db = db;
             g.bands = *smooth_bands;
             g.audition = if is_clean {
-                AuditionState::PlayingClean { progress: prog }
+                AuditionState::PlayingClean {
+                    progress: prog,
+                    duration_s,
+                    cut_db,
+                }
             } else {
-                AuditionState::PlayingRaw { progress: prog }
+                AuditionState::PlayingRaw {
+                    progress: prog,
+                    duration_s,
+                    cut_db,
+                }
             };
         }
         thread::sleep(Duration::from_millis(16));
@@ -494,6 +491,15 @@ fn play_pcm_blocking(
     }
 }
 
+struct AuditionTake {
+    raw_pcm: Vec<i16>,
+    clean_pcm: Vec<i16>,
+    clean_mode: u32,
+    clean_att_bits: u32,
+    duration_s: f32,
+    cut_db: f32,
+}
+
 fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
     let mut engine = find_local_models_dir(&app_dir).and_then(|d| Dfn3Engine::load(&d).ok());
     if let Ok(mut g) = shared.snap.lock() {
@@ -501,6 +507,7 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
     }
 
     let mut session: Option<WaveInSession> = None;
+    let mut saved_take: Option<AuditionTake> = None;
     let mut smooth_bands = [0.0f32; SPECTRUM_BANDS];
     let mut smooth_red = 0.0f32;
     let mut smooth_ms = 0.0f32;
@@ -518,39 +525,44 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
             }
         }
 
-        // 1. Handle 1-click RAM-only A/B microphone audition
-        if shared.audition_req.swap(false, Ordering::Relaxed) {
+        // 1. Handle interactive RAM-only A/B microphone recording & replay commands
+        let cmd = shared.audition_cmd.swap(CMD_NONE, Ordering::AcqRel);
+        if cmd == CMD_STOP {
+            if let Ok(mut g) = shared.snap.lock() {
+                g.audition = match saved_take {
+                    Some(ref t) => AuditionState::Ready {
+                        duration_s: t.duration_s,
+                        cut_db: t.cut_db,
+                    },
+                    None => AuditionState::Idle,
+                };
+            }
+            continue;
+        }
+        if cmd == CMD_RECORD {
             if session.is_none() {
                 session = WaveInSession::open();
             }
             if let Some(ref mut cap) = session {
-                let mut raw_pcm = Vec::with_capacity(AUDITION_HOPS * HOP);
-                let mut clean_pcm = Vec::with_capacity(AUDITION_HOPS * HOP);
+                let mut raw_pcm = Vec::with_capacity(AUDITION_MAX_HOPS * HOP);
                 let mut hops = 0usize;
-                while hops < AUDITION_HOPS
-                    && !shared.stop.load(Ordering::Relaxed)
-                    && !shared.audition_cancel.load(Ordering::Relaxed)
-                {
+                let max_s = AUDITION_MAX_HOPS as f32 * 0.01;
+                while hops < AUDITION_MAX_HOPS && !shared.stop.load(Ordering::Relaxed) {
+                    let pending = shared.audition_cmd.load(Ordering::Acquire);
+                    if pending == CMD_STOP {
+                        let _ = shared.audition_cmd.swap(CMD_NONE, Ordering::AcqRel);
+                        break;
+                    }
+                    if pending != CMD_NONE {
+                        break;
+                    }
                     if let Some(fr) = cap.poll_hop() {
-                        let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
-                        let mode = ShieldMode::from_param(ctrl.mode_param());
-                        let t0 = Instant::now();
-                        let out = if let Some(ref mut eng) = engine {
-                            eng.process_hop(&fr, mode, 1.0, ctrl.att_db())
-                        } else {
-                            fr
-                        };
-                        let proc_ms = t0.elapsed().as_secs_f32() * 1000.0;
                         for &s in &fr {
                             raw_pcm.push((s.clamp(-1.0, 1.0) * 32767.0).round() as i16);
                         }
-                        for &s in &out {
-                            clean_pcm.push((s.clamp(-1.0, 1.0) * 32767.0).round() as i16);
-                        }
                         hops += 1;
                         let (in_pk, in_db) = rms_db(&fr);
-                        let (out_pk, out_db) = rms_db(&out);
-                        let b = compute_37_bands(&out);
+                        let b = compute_37_bands(&fr);
                         for (s, &r) in smooth_bands.iter_mut().zip(&b) {
                             *s = if r > *s {
                                 *s + (r - *s) * 0.65
@@ -561,38 +573,81 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
                         if let Ok(mut g) = shared.snap.lock() {
                             g.mic_active = true;
                             g.in_peak = in_pk;
-                            g.out_peak = out_pk;
+                            g.out_peak = in_pk;
                             g.in_db = in_db;
-                            g.out_db = out_db;
-                            g.proc_ms = proc_ms;
+                            g.out_db = in_db;
                             g.bands = smooth_bands;
                             g.audition = AuditionState::Recording {
-                                progress: hops as f32 / AUDITION_HOPS as f32,
-                                remaining_s: (AUDITION_HOPS - hops) as f32 * 0.01,
+                                elapsed_s: hops as f32 * 0.01,
+                                max_s,
                             };
                         }
                     } else {
                         thread::sleep(Duration::from_millis(4));
                     }
                 }
-                // Close microphone BEFORE playback so speakers never cause acoustic feedback!
+                // Close microphone immediately after recording so speaker playback never feeds back.
                 session = None;
-                if hops >= 40
-                    && !shared.stop.load(Ordering::Relaxed)
-                    && !shared.audition_cancel.load(Ordering::Relaxed)
-                {
-                    play_pcm_blocking(&shared, &raw_pcm, false, &mut smooth_bands);
-                    if !shared.stop.load(Ordering::Relaxed)
-                        && !shared.audition_cancel.load(Ordering::Relaxed)
-                    {
-                        thread::sleep(Duration::from_millis(280));
-                        play_pcm_blocking(&shared, &clean_pcm, true, &mut smooth_bands);
-                    }
+                if hops >= 30 && !shared.stop.load(Ordering::Relaxed) {
+                    let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
+                    let (clean_pcm, cut_db) = render_clean_take(&mut engine, &raw_pcm, ctrl);
+                    let duration_s = hops as f32 * 0.01;
+                    saved_take = Some(AuditionTake {
+                        raw_pcm,
+                        clean_pcm,
+                        clean_mode: ctrl.mode,
+                        clean_att_bits: ctrl.att_lim.to_bits(),
+                        duration_s,
+                        cut_db,
+                    });
                 }
             }
-            shared.audition_cancel.store(false, Ordering::Relaxed);
             if let Ok(mut g) = shared.snap.lock() {
-                g.audition = AuditionState::Idle;
+                g.audition = match saved_take {
+                    Some(ref t) => AuditionState::Ready {
+                        duration_s: t.duration_s,
+                        cut_db: t.cut_db,
+                    },
+                    None => AuditionState::Idle,
+                };
+            }
+            continue;
+        }
+        if cmd == CMD_PLAY_RAW || cmd == CMD_PLAY_CLEAN {
+            // Always close live capture before speaker playback to prevent feedback.
+            session = None;
+            if let Some(ref mut take) = saved_take {
+                let is_clean = cmd == CMD_PLAY_CLEAN;
+                if is_clean {
+                    let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
+                    if ctrl.mode != take.clean_mode || ctrl.att_lim.to_bits() != take.clean_att_bits
+                    {
+                        let (clean, cut_db) = render_clean_take(&mut engine, &take.raw_pcm, ctrl);
+                        take.clean_pcm = clean;
+                        take.clean_mode = ctrl.mode;
+                        take.clean_att_bits = ctrl.att_lim.to_bits();
+                        take.cut_db = cut_db;
+                    }
+                }
+                let buf = if is_clean {
+                    &take.clean_pcm
+                } else {
+                    &take.raw_pcm
+                };
+                play_pcm_blocking(
+                    &shared,
+                    buf,
+                    is_clean,
+                    take.duration_s,
+                    take.cut_db,
+                    &mut smooth_bands,
+                );
+                if let Ok(mut g) = shared.snap.lock() {
+                    g.audition = AuditionState::Ready {
+                        duration_s: take.duration_s,
+                        cut_db: take.cut_db,
+                    };
+                }
             }
             continue;
         }
@@ -702,8 +757,9 @@ mod tests {
         let sb = compute_37_bands(&silence);
         assert!(sb.iter().all(|&v| v < 0.01));
 
-        let tone_440: Frame =
-            std::array::from_fn(|i| 0.35 * (TAU * 440.0 * i as f32 / SAMPLE_RATE as f32).sin());
+        let tone_440: Frame = std::array::from_fn(|i| {
+            0.35 * (std::f32::consts::TAU * 440.0 * i as f32 / SAMPLE_RATE as f32).sin()
+        });
         let b440 = compute_37_bands(&tone_440);
         let peak_idx_440 = b440
             .iter()
@@ -712,8 +768,9 @@ mod tests {
             .map(|(i, _)| i)
             .unwrap();
 
-        let tone_2400: Frame =
-            std::array::from_fn(|i| 0.35 * (TAU * 2400.0 * i as f32 / SAMPLE_RATE as f32).sin());
+        let tone_2400: Frame = std::array::from_fn(|i| {
+            0.35 * (std::f32::consts::TAU * 2400.0 * i as f32 / SAMPLE_RATE as f32).sin()
+        });
         let b2400 = compute_37_bands(&tone_2400);
         let peak_idx_2400 = b2400
             .iter()
@@ -728,5 +785,14 @@ mod tests {
             peak_idx_2400 > peak_idx_440 + 8,
             "2400 Hz bin ({peak_idx_2400}) must sit well above 440 Hz bin ({peak_idx_440})"
         );
+    }
+
+    #[test]
+    fn render_clean_take_without_engine_returns_raw_and_zero_cut() {
+        let raw = vec![1000i16; HOP * 4];
+        let mut none_eng: Option<Box<Dfn3Engine>> = None;
+        let (out, cut) = render_clean_take(&mut none_eng, &raw, LiveControlState::default());
+        assert_eq!(out.len(), raw.len());
+        assert_eq!(cut, 0.0);
     }
 }
