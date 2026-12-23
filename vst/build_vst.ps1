@@ -69,7 +69,7 @@ try {
     }
 
     if ($RunBench) {
-        foreach ($preset in 0, 1, 2) {
+        foreach ($preset in 0, 1, 2, 3) {
             & (Join-Path $outDir 'vst_bench.exe') (Join-Path $outDir 'audioguard_vst.dll') $Hops $preset
             if ($LASTEXITCODE -ne 0) { throw "vst_bench failed on preset $preset" }
         }

@@ -35,7 +35,8 @@ pub fn paint_hud(
         let mode_lbl = match m.control.mode {
             0 => str_t.status_voice,
             1 => str_t.status_balanced,
-            _ => str_t.status_singing,
+            2 => str_t.status_singing,
+            _ => str_t.status_singing_v7,
         };
         (pal.ok_accent, pal.border_strong, mode_lbl)
     };

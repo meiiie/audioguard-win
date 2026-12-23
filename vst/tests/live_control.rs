@@ -13,9 +13,12 @@ fn ipc_encode_decode_and_crc_rejects_corruption() {
         seq: 42,
         enabled: false,
         muted: true,
-        mode: 2,
+        mode: 3,
         mix: 0.85,
         att_lim: 0.25,
+        cough_guard: true,
+        audition_bypass: true,
+        model_slot: 1,
     };
     let mut bytes = st.encode();
     assert_eq!(LiveControlState::decode(&bytes), Some(st));
@@ -115,6 +118,7 @@ fn live_ipc_watcher_updates_vst_and_emits_telemetry() {
         mode: 0,
         mix: 0.85,
         att_lim: 0.5,
+        ..LiveControlState::default()
     };
     cmd.write_to(&tmp).unwrap();
 
@@ -149,6 +153,23 @@ fn live_ipc_watcher_updates_vst_and_emits_telemetry() {
         std::thread::sleep(Duration::from_millis(20));
     }
     proc.stop_ipc_watcher();
+
+    // Regression test: AuditionBypassGuard must engage audition_bypass=true while alive
+    // and ALWAYS restore audition_bypass=false on drop (prevents double-filtering in A/B test!).
+    {
+        let _g = audioguard_vst::deck_bridge::AuditionBypassGuard::engage(&tmp, cmd);
+        let during = LiveControlState::read_from(&tmp).expect("read during bypass");
+        assert!(
+            during.audition_bypass,
+            "bypass must be true during recording"
+        );
+    }
+    let after = LiveControlState::read_from(&tmp).expect("read after drop");
+    assert!(
+        !after.audition_bypass,
+        "AuditionBypassGuard must clear audition_bypass on drop"
+    );
+
     let _ = std::fs::remove_dir_all(&tmp);
 
     let t = got_telem.expect("Expected fresh telemetry heartbeat from VST IPC thread");

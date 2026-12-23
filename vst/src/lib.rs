@@ -1,14 +1,19 @@
+pub mod cough_guard;
 pub mod deck_bridge;
 pub mod dfn3_ll;
+pub mod dictate_mgr;
 pub mod engine;
 pub mod ipc;
 pub mod live_mic;
+pub mod model_paths;
 pub mod onnx_pb;
+pub mod prefs;
 pub mod setup_actions;
 pub mod setup_core;
 pub mod setup_crypto;
 pub mod ui;
 pub mod vst2;
+pub mod win_audio_io;
 pub mod win_platform;
 
 #[cfg(test)]
@@ -89,7 +94,7 @@ mod tests {
         assert!(max_diff < 1e-6, "480-sample VST path diverged: {max_diff}");
 
         for &bs in &[128usize, 256, 441, 512, 1024] {
-            for &mode_val in &[0.0f32, 0.5, 1.0] {
+            for &mode_val in &[0.0f32, 0.35, 0.70, 1.0] {
                 proc.set_sample_rate(48_000.0);
                 proc.set_block_size(bs);
                 proc.set_param(PARAM_MODE, mode_val);
@@ -130,6 +135,68 @@ mod tests {
         assert!(
             energy > 1.0,
             "44.1 kHz fallback output was silent: {energy}"
+        );
+    }
+
+    #[test]
+    fn ipc_roundtrip_preserves_v7_cough_guard_bypass_and_h4_slot() {
+        use super::ipc::LiveControlState;
+        let st = LiveControlState {
+            seq: 42,
+            enabled: true,
+            muted: false,
+            mode: 3,
+            mix: 0.9,
+            att_lim: 0.75,
+            cough_guard: true,
+            audition_bypass: true,
+            model_slot: 1,
+        };
+        let dec = LiveControlState::decode(&st.encode()).expect("valid CRC32 payload");
+        assert_eq!(dec, st);
+    }
+
+    #[test]
+    fn audition_bypass_passes_raw_audio_transparently() {
+        let Some(ll_dir) = test_ll_dir() else {
+            return;
+        };
+        let mut proc = VstProcessor::with_models_dir(&ll_dir).unwrap();
+        proc.set_param(PARAM_ENABLED, 1.0);
+        proc.set_param(PARAM_MODE, 0.35);
+        proc.set_param(PARAM_MIX, 1.0);
+        proc.set_param(PARAM_ATTEN_LIM, 1.0);
+        proc.set_audition_bypass(true);
+        proc.set_block_size(HOP);
+        // Feed pseudo-random broadband noise: active DFN3 would suppress >25 dB,
+        // whereas audition_bypass must pass it through unchanged after 20 ms ramp!
+        let mut rng: u32 = 0x55AA_1234;
+        let mut in_e = 0.0f64;
+        let mut out_e = 0.0f64;
+        let zeros = [0.0f32; HOP];
+        for h in 0..12usize {
+            let inp: Frame = std::array::from_fn(|_| {
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((rng >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0) * 0.12
+            });
+            let mut out_l = [0.0f32; HOP];
+            let mut out_r = [0.0f32; HOP];
+            proc.process_stereo(&inp, Some(&zeros), &mut out_l, Some(&mut out_r), false);
+            if h >= 4 {
+                in_e += inp
+                    .iter()
+                    .map(|&v| f64::from(v) * f64::from(v))
+                    .sum::<f64>();
+                out_e += out_l
+                    .iter()
+                    .map(|&v| f64::from(v) * f64::from(v))
+                    .sum::<f64>();
+            }
+        }
+        let ratio_db = 10.0 * ((out_e + 1e-12) / (in_e + 1e-12)).log10();
+        assert!(
+            ratio_db.abs() < 1.5,
+            "audition_bypass must pass raw audio transparently, got {ratio_db:.2} dB"
         );
     }
 }

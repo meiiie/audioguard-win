@@ -3,8 +3,11 @@
 //! Directly runs DeepFilterNet3-LL from `enc.onnx`, `erb_dec.onnx`, `df_dec.onnx` without
 //! `tract-onnx` or `onnxruntime.dll`, matching the reference graph to `<= 1e-5`.
 
+use crate::cough_guard::CoughGuard;
 use crate::onnx_pb::{load_onnx_f32_map, take_vec};
-use audio_core::{Frame, HOP, pcm, singing::HarmonicShield, sst::SstHarmonicShieldV6};
+use audio_core::{
+    Frame, HOP, mrtsrc::HarmonicShieldV7, pcm, singing::HarmonicShield, sst::SstHarmonicShieldV6,
+};
 use df::{Complex32 as C, DFState};
 use std::collections::HashMap;
 use std::path::Path;
@@ -24,16 +27,19 @@ pub enum ShieldMode {
     Speech = 0,
     Universal = 1,
     SingingV6 = 2,
+    SingingV7 = 3,
 }
 
 impl ShieldMode {
     pub fn from_param(v: f32) -> Self {
-        if v < 0.33 {
+        if v < 0.20 {
             Self::Speech
-        } else if v < 0.67 {
+        } else if v < 0.55 {
             Self::Universal
-        } else {
+        } else if v < 0.85 {
             Self::SingingV6
+        } else {
+            Self::SingingV7
         }
     }
 
@@ -42,6 +48,7 @@ impl ShieldMode {
             Self::Speech => "Speech",
             Self::Universal => "Univ",
             Self::SingingV6 => "SingV6",
+            Self::SingingV7 => "SingV7",
         }
     }
 }
@@ -1080,6 +1087,8 @@ pub struct Dfn3Engine {
     history: [[C; SPEC_BINS]; DF_TAPS],
     shield_v4: HarmonicShield,
     shield_v6: SstHarmonicShieldV6,
+    shield_v7: Box<HarmonicShieldV7>,
+    cough_guard: CoughGuard,
 }
 
 impl Dfn3Engine {
@@ -1128,6 +1137,8 @@ impl Dfn3Engine {
             history: [[C::default(); SPEC_BINS]; DF_TAPS],
             shield_v4: HarmonicShield::default(),
             shield_v6: SstHarmonicShieldV6::default(),
+            shield_v7: Box::new(HarmonicShieldV7::new_vorbis()),
+            cough_guard: CoughGuard::new(),
         }))
     }
 
@@ -1142,6 +1153,8 @@ impl Dfn3Engine {
         self.history.fill([C::default(); SPEC_BINS]);
         self.shield_v4.reset();
         self.shield_v6.reset();
+        self.shield_v7.reset();
+        self.cough_guard.reset();
     }
 
     fn analysis_zero_alloc(&mut self, input: &Frame, spec: &mut [C; SPEC_BINS]) {
@@ -1201,6 +1214,18 @@ impl Dfn3Engine {
         mode: ShieldMode,
         mix: f32,
         att_lim_db: f32,
+    ) -> Frame {
+        self.process_hop_ext(input, mode, mix, att_lim_db, false)
+    }
+
+    /// Extended zero-allocation hop processor with optional causal `CoughGuard`.
+    pub fn process_hop_ext(
+        &mut self,
+        input: &Frame,
+        mode: ShieldMode,
+        mix: f32,
+        att_lim_db: f32,
+        cough_guard: bool,
     ) -> Frame {
         self.history.rotate_left(1);
         let mut cur_spec = [C::default(); SPEC_BINS];
@@ -1292,6 +1317,22 @@ impl Dfn3Engine {
                     *dst = C::new(src[0], src[1]);
                 }
             }
+            ShieldMode::SingingV7 => {
+                let raw_pairs: [[f32; 2]; SPEC_BINS] =
+                    std::array::from_fn(|i| [raw_spec[i].re, raw_spec[i].im]);
+                let mut enh_pairs: [[f32; 2]; SPEC_BINS] =
+                    std::array::from_fn(|i| [enhanced[i].re, enhanced[i].im]);
+                let _ = self
+                    .shield_v7
+                    .process_frame(input, &raw_pairs, &mut enh_pairs);
+                for (dst, src) in enhanced.iter_mut().zip(&enh_pairs) {
+                    *dst = C::new(src[0], src[1]);
+                }
+            }
+        }
+
+        if cough_guard && mix > 0.01 {
+            let _ = self.cough_guard.process_frame(input, &mut enhanced);
         }
 
         // Phase-exact spectral attenuation limit + dry/wet mix (same STFT frame = zero comb filtering!)

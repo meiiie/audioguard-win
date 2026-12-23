@@ -3,22 +3,28 @@
 #![windows_subsystem = "windows"]
 
 use audioguard_vst::deck_bridge::{
-    ActionChannel, TrayController, apply_demo_flags, sample_live_frame,
+    ActionChannel, TrayController, apply_demo_flags, enumerate_input_mics, load_app_prefs,
+    register_deck_hotkeys, sample_live_frame, save_app_prefs, sync_windows_autostart,
+    unregister_deck_hotkeys,
+};
+use audioguard_vst::dictate_mgr::{
+    DictateManager, DictateStatus, create_deck_windows, track_tray_popup_menu,
 };
 use audioguard_vst::ipc::{LiveControlState, LiveTelemetry, default_ipc_dir};
 use audioguard_vst::live_mic::LiveMicMonitor;
+use audioguard_vst::model_paths::{MODEL_SLOT_H4_BETA, discover_models_dir_for_slot};
+use audioguard_vst::prefs::HotkeySpec;
 use audioguard_vst::setup_actions::SetupAction;
 use audioguard_vst::ui::color::ThemePref;
-use audioguard_vst::ui::deck_view::{
-    BASE_H, BASE_W, HUD_H, HUD_W, HitTarget, paint_deck, scale_px,
-};
-use audioguard_vst::ui::i18n::{Lang, deck_strings};
+use audioguard_vst::ui::deck_view::{HitTarget, paint_deck};
+use audioguard_vst::ui::i18n::Lang;
+use audioguard_vst::ui::settings_state::DictateUiState;
 use audioguard_vst::ui::state::{BtnId, DeckEffect, DeckEvent, DeckModel, View};
 use audioguard_vst::ui::surface::Surface;
 use audioguard_vst::win_platform::{
     FontCache, GdiTextSink, RetainedDib, WM_MOUSELEAVE, WM_WAKE_WINDOW, apply_dwm_window_chrome,
-    create_status_icon, default_app_dir, detect_os_lang, detect_os_light_theme, load_prefs,
-    probe_system_status, query_reduced_motion, run_deck_cli_cmd, save_prefs, set_pointer_cursor,
+    create_status_icon, default_app_dir, detect_os_lang, detect_os_light_theme,
+    probe_system_status, query_reduced_motion, run_deck_cli_cmd, set_pointer_cursor,
     signal_existing_window, track_mouse_leave, update_layered_hud, wake_window_to_front, wide,
 };
 
@@ -28,30 +34,21 @@ use std::path::PathBuf;
 use std::ptr;
 use std::time::Instant;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, BitBlt, EndPaint, PAINTSTRUCT, SRCCOPY};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
-    SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
-    VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    GetKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, HICON, HTCLIENT,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, IsWindowVisible, LoadCursorW, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETWORKAREA,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow,
-    SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
-    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU,
+    DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    HICON, HTCLIENT, IsWindowVisible, MSG, PostQuitMessage, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -59,13 +56,17 @@ const WM_SYNC_STATE: u32 = WM_APP + 2;
 const TIMER_POLL: usize = 1;
 const TIMER_HUD_HIDE: usize = 2;
 
+const HK_BASE: i32 = 101;
 const HK_TOGGLE: i32 = 101;
 const HK_MODE: i32 = 102;
 const HK_MUTE: i32 = 103;
 const HK_ATT: i32 = 104;
+const HK_DICTATE: i32 = 105;
 
 const MENU_SHOW: usize = 2001;
 const MENU_SETUP: usize = 2004;
+const MENU_SETTINGS: usize = 2007;
+const MENU_DICTATE: usize = 2008;
 const MENU_TOGGLE: usize = 2002;
 const MENU_MUTE: usize = 2003;
 const MENU_THEME: usize = 2005;
@@ -88,9 +89,11 @@ struct DeckShell {
     dib: RetainedDib,
     fonts: FontCache,
     live_mic: Option<LiveMicMonitor>,
+    dictate: DictateManager,
     actions: ActionChannel,
     tracking_leave: bool,
     reduced_motion: bool,
+    is_demo: bool,
     demo_live: bool,
     last_tick: Instant,
     poll_count: u32,
@@ -130,7 +133,37 @@ impl DeckShell {
                 }
             }
             DeckEffect::PersistPrefs => {
-                save_prefs(&self.app_dir, self.model.lang, self.model.theme_pref);
+                save_app_prefs(
+                    &self.app_dir,
+                    &self.model.settings.prefs,
+                    self.model.lang,
+                    self.model.theme_pref,
+                );
+            }
+            DeckEffect::RebindHotkeys => {
+                register_deck_hotkeys(self.main_hwnd, HK_BASE, &self.model.settings.prefs);
+            }
+            DeckEffect::SyncAutostart => {
+                sync_windows_autostart(self.model.settings.prefs.autostart);
+            }
+            DeckEffect::SyncMicDevice => {
+                if let Some(ref mic) = self.live_mic {
+                    mic.set_mic_device(self.model.settings.prefs.mic_device.clone());
+                }
+            }
+            DeckEffect::ToggleDictate => {
+                let (st, ok, msg, ttl) = self
+                    .dictate
+                    .toggle_with_toast(&self.model.settings.prefs, self.model.lang == Lang::Vi);
+                self.model.settings.dictate_state = st;
+                self.model.toast_ok = ok;
+                self.model.toast_text = msg;
+                self.model.toast_ttl = ttl;
+            }
+            DeckEffect::RestartDictateIfRunning => {
+                if self.dictate.status() == DictateStatus::Running {
+                    let _ = self.dictate.start(&self.model.settings.prefs, false);
+                }
             }
             DeckEffect::MarkWelcomeDone => {
                 let _ = fs::create_dir_all(&self.app_dir);
@@ -222,6 +255,18 @@ impl DeckShell {
         if self.poll_count.is_multiple_of(probe_every) {
             let sys = probe_system_status(&self.app_dir);
             self.dispatch(DeckEvent::SystemStatusUpdated(sys));
+            let mics = enumerate_input_mics();
+            let has_h4 =
+                discover_models_dir_for_slot(MODEL_SLOT_H4_BETA, Some(&self.app_dir)).is_some();
+            self.dispatch(DeckEvent::AvailableMicsUpdated { mics, has_h4 });
+        }
+        if !self.is_demo && self.poll_count.is_multiple_of(15) {
+            let st = match self.dictate.status() {
+                DictateStatus::Running => DictateUiState::Running,
+                DictateStatus::Stopped => DictateUiState::Stopped,
+                DictateStatus::MissingBundle => DictateUiState::MissingBundle,
+            };
+            self.dispatch(DeckEvent::DictateStateChanged(st));
         }
         if let Some(ext) = LiveControlState::read_from(&self.ipc_dir) {
             self.dispatch(DeckEvent::ExternalControl(ext));
@@ -267,6 +312,54 @@ impl DeckShell {
         update_layered_hud(self.hud_hwnd, &self.model, &self.fonts, self.dpi, show);
     }
 
+    fn dispatch_tray_cmd(&mut self, cmd: usize) {
+        let hwnd = self.main_hwnd;
+        let show = || unsafe {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        };
+        match cmd {
+            MENU_SHOW => show(),
+            MENU_SETUP => {
+                self.dispatch(DeckEvent::Click(BtnId::OpenSetup, 0.0, 0.0));
+                show();
+            }
+            MENU_SETTINGS => {
+                self.dispatch(DeckEvent::Click(BtnId::OpenSettings, 0.0, 0.0));
+                show();
+            }
+            MENU_DICTATE => self.dispatch(DeckEvent::HotkeyToggleDictate),
+            MENU_TOGGLE => self.dispatch(DeckEvent::HotkeyToggleFilter),
+            MENU_MUTE => self.dispatch(DeckEvent::HotkeyToggleMute),
+            MENU_THEME => self.dispatch(DeckEvent::Click(BtnId::ToggleTheme, 0.0, 0.0)),
+            MENU_LANG => self.dispatch(DeckEvent::Click(BtnId::ToggleLang, 0.0, 0.0)),
+            MENU_QUIT => self.dispatch(DeckEvent::Click(BtnId::Quit, 0.0, 0.0)),
+            _ => {}
+        }
+    }
+
+    fn handle_key(&mut self, vk: u16) {
+        if self.model.settings.capturing_hotkey.is_some() {
+            if vk == VK_ESCAPE {
+                self.dispatch(DeckEvent::KeyEscape);
+            } else {
+                let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL)) < 0 };
+                let alt = unsafe { GetKeyState(i32::from(VK_MENU)) < 0 };
+                let shift = unsafe { GetKeyState(i32::from(VK_SHIFT)) < 0 };
+                if let Some(spec) = HotkeySpec::from_capture(ctrl, alt, shift, u32::from(vk)) {
+                    self.dispatch(DeckEvent::CaptureHotkey(spec));
+                }
+            }
+        } else if vk == VK_TAB {
+            let backward = unsafe { GetKeyState(i32::from(VK_SHIFT)) < 0 };
+            self.dispatch(DeckEvent::KeyTab { backward });
+        } else if vk == VK_SPACE || vk == VK_RETURN {
+            self.dispatch(DeckEvent::KeyActivate);
+        } else if vk == VK_ESCAPE {
+            self.dispatch(DeckEvent::KeyEscape);
+        }
+    }
+
     fn remove_tray(&mut self) {
         self.tray.remove(self.main_hwnd);
         if !self.app_icon.is_null() {
@@ -277,72 +370,24 @@ impl DeckShell {
 }
 
 fn show_tray_menu(hwnd: HWND) {
-    let Some((lang, enabled, muted)) = SHELL.with(|c| {
-        c.borrow()
-            .as_ref()
-            .map(|s| (s.model.lang, s.model.control.enabled, s.model.control.muted))
+    let Some((lang, enabled, muted, dic_on)) = SHELL.with(|c| {
+        c.borrow().as_ref().map(|s| {
+            (
+                s.model.lang,
+                s.model.control.enabled,
+                s.model.control.muted,
+                s.model.settings.dictate_state == DictateUiState::Running,
+            )
+        })
     }) else {
         return;
     };
-    let st = deck_strings(lang);
-    unsafe {
-        let menu = CreatePopupMenu();
-        let add = |id: usize, txt: &str, checked: bool| {
-            let w = wide(txt);
-            AppendMenuW(
-                menu,
-                MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED },
-                id,
-                w.as_ptr(),
-            );
-        };
-        add(MENU_SHOW, st.tray_open, false);
-        add(MENU_SETUP, st.tray_setup, false);
-        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        add(MENU_TOGGLE, st.tray_toggle_filter, enabled);
-        add(MENU_MUTE, st.tray_toggle_mute, muted);
-        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        add(MENU_THEME, st.tray_theme_switch, false);
-        add(MENU_LANG, st.tray_lang_switch, false);
-        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        add(MENU_QUIT, st.tray_quit, false);
-
-        let mut pt = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
-            pt.x,
-            pt.y,
-            0,
-            hwnd,
-            ptr::null(),
-        ) as usize;
-        DestroyMenu(menu);
-
-        SHELL.with(|cell| {
-            if let Some(sh) = cell.borrow_mut().as_mut() {
-                match cmd {
-                    MENU_SHOW => {
-                        ShowWindow(hwnd, SW_RESTORE);
-                        SetForegroundWindow(hwnd);
-                    }
-                    MENU_SETUP => {
-                        sh.dispatch(DeckEvent::Click(BtnId::OpenSetup, 0.0, 0.0));
-                        ShowWindow(hwnd, SW_RESTORE);
-                        SetForegroundWindow(hwnd);
-                    }
-                    MENU_TOGGLE => sh.dispatch(DeckEvent::HotkeyToggleFilter),
-                    MENU_MUTE => sh.dispatch(DeckEvent::HotkeyToggleMute),
-                    MENU_THEME => sh.dispatch(DeckEvent::Click(BtnId::ToggleTheme, 0.0, 0.0)),
-                    MENU_LANG => sh.dispatch(DeckEvent::Click(BtnId::ToggleLang, 0.0, 0.0)),
-                    MENU_QUIT => sh.dispatch(DeckEvent::Click(BtnId::Quit, 0.0, 0.0)),
-                    _ => {}
-                }
-            }
-        });
-    }
+    let cmd = track_tray_popup_menu(hwnd, lang, enabled, muted, dic_on);
+    SHELL.with(|cell| {
+        if let Some(sh) = cell.borrow_mut().as_mut() {
+            sh.dispatch_tray_cmd(cmd);
+        }
+    });
 }
 
 unsafe extern "system" fn deck_wnd_proc(
@@ -420,18 +465,10 @@ unsafe extern "system" fn deck_wnd_proc(
             });
             0
         }
-        WM_KEYDOWN => {
-            let vk = wparam as u16;
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             SHELL.with(|c| {
                 if let Some(sh) = c.borrow_mut().as_mut() {
-                    if vk == VK_TAB {
-                        let backward = unsafe { GetKeyState(i32::from(VK_SHIFT)) < 0 };
-                        sh.dispatch(DeckEvent::KeyTab { backward });
-                    } else if vk == VK_SPACE || vk == VK_RETURN {
-                        sh.dispatch(DeckEvent::KeyActivate);
-                    } else if vk == VK_ESCAPE {
-                        sh.dispatch(DeckEvent::KeyEscape);
-                    }
+                    sh.handle_key(wparam as u16);
                 }
             });
             0
@@ -454,6 +491,7 @@ unsafe extern "system" fn deck_wnd_proc(
                         HK_MODE => sh.dispatch(DeckEvent::HotkeyCycleMode),
                         HK_MUTE => sh.dispatch(DeckEvent::HotkeyToggleMute),
                         HK_ATT => sh.dispatch(DeckEvent::HotkeyCycleAtt),
+                        HK_DICTATE => sh.dispatch(DeckEvent::HotkeyToggleDictate),
                         _ => {}
                     }
                 }
@@ -534,14 +572,10 @@ unsafe extern "system" fn deck_wnd_proc(
             0
         }
         WM_DESTROY => {
-            unsafe {
-                UnregisterHotKey(hwnd, HK_TOGGLE);
-                UnregisterHotKey(hwnd, HK_MODE);
-                UnregisterHotKey(hwnd, HK_MUTE);
-                UnregisterHotKey(hwnd, HK_ATT);
-            }
+            unregister_deck_hotkeys(hwnd, HK_BASE);
             SHELL.with(|c| {
                 if let Some(sh) = c.borrow_mut().as_mut() {
+                    sh.dictate.stop();
                     sh.remove_tray();
                     if !sh.hud_hwnd.is_null() {
                         unsafe { DestroyWindow(sh.hud_hwnd) };
@@ -591,14 +625,14 @@ fn main() {
 
     let app_dir = default_app_dir();
     let ipc_dir = default_ipc_dir();
-    let (saved_lang, saved_theme) = load_prefs(&app_dir);
+    let prefs = load_app_prefs(&app_dir);
     let lang = arg_val(&args, "--lang")
         .and_then(|v| Lang::parse(&v))
-        .or(saved_lang)
+        .or(prefs.lang)
         .unwrap_or_else(detect_os_lang);
     let theme_pref = arg_val(&args, "--theme")
         .and_then(|v| ThemePref::parse(&v))
-        .or(saved_theme)
+        .or(prefs.theme)
         .unwrap_or(ThemePref::Auto);
     let os_light = detect_os_light_theme();
     let sys = probe_system_status(&app_dir);
@@ -606,6 +640,8 @@ fn main() {
         View::Welcome
     } else if args.iter().any(|a| a == "--setup") {
         View::Setup
+    } else if args.iter().any(|a| a == "--settings") {
+        View::Settings
     } else if args.iter().any(|a| a == "--control")
         || app_dir.join("welcome.done").is_file()
         || sys.all_ready()
@@ -630,118 +666,49 @@ fn main() {
         }
     }
 
-    let control = LiveControlState::read_from(&ipc_dir).unwrap_or_default();
+    let mut control = LiveControlState::read_from(&ipc_dir).unwrap_or_default();
+    control.cough_guard = prefs.cough_guard;
+    control.model_slot = prefs.model_slot;
+    control.audition_bypass = false;
     let mut model = DeckModel::new(view, lang, theme_pref, os_light, control, sys);
+    model.settings.prefs = prefs.clone();
+    model.settings.available_mics = enumerate_input_mics();
+    model.settings.has_h4_models =
+        discover_models_dir_for_slot(MODEL_SLOT_H4_BETA, Some(&app_dir)).is_some();
+    let mut dictate = DictateManager::new(app_dir.clone());
+    model.settings.dictate_state = match dictate.status() {
+        DictateStatus::Running => DictateUiState::Running,
+        DictateStatus::Stopped => DictateUiState::Stopped,
+        DictateStatus::MissingBundle => DictateUiState::MissingBundle,
+    };
     apply_demo_flags(&mut model, &args);
 
-    let hinst = unsafe { GetModuleHandleW(ptr::null()) };
-    let cls_w = wide(DECK_CLASS);
-    let hud_w = wide(HUD_CLASS);
-    let title_w = wide("AudioGuard");
-    let hud_title_w = wide("AudioGuard HUD");
     let app_icon = create_status_icon(model.palette().wave_cobalt);
 
     unsafe {
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
-            lpfnWndProc: Some(deck_wnd_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: app_icon,
-            hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
-            hbrBackground: ptr::null_mut(),
-            lpszMenuName: ptr::null(),
-            lpszClassName: cls_w.as_ptr(),
-            hIconSm: app_icon,
-        };
-        RegisterClassExW(&wc);
-
-        let hc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
-            lpfnWndProc: Some(hud_wnd_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: ptr::null_mut(),
-            hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
-            hbrBackground: ptr::null_mut(),
-            lpszMenuName: ptr::null(),
-            lpszClassName: hud_w.as_ptr(),
-            hIconSm: ptr::null_mut(),
-        };
-        RegisterClassExW(&hc);
-
-        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let hwnd = CreateWindowExW(
-            0,
-            cls_w.as_ptr(),
-            title_w.as_ptr(),
-            style,
-            120,
-            80,
-            BASE_W + 16,
-            BASE_H + 39,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            hinst,
-            ptr::null(),
-        );
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        apply_dwm_window_chrome(hwnd, &model.palette(), model.is_light(), true);
-        PostMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, app_icon as isize);
-        PostMessageW(hwnd, WM_SETICON, ICON_BIG as usize, app_icon as isize);
-
-        let mut adj = RECT {
-            left: 0,
-            top: 0,
-            right: scale_px(BASE_W, dpi),
-            bottom: scale_px(BASE_H, dpi),
-        };
-        AdjustWindowRectExForDpi(&mut adj, style, 0, 0, dpi);
-        SetWindowPos(
-            hwnd,
-            ptr::null_mut(),
-            0,
-            0,
-            adj.right - adj.left,
-            adj.bottom - adj.top,
-            SWP_NOMOVE | SWP_NOZORDER,
-        );
-
-        let mut work = RECT {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
-        };
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
-        let hw = scale_px(HUD_W, dpi);
-        let hh = scale_px(HUD_H, dpi);
-        let hud_hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-            hud_w.as_ptr(),
-            hud_title_w.as_ptr(),
-            WS_POPUP,
-            work.right - hw - scale_px(20, dpi),
-            work.top + scale_px(20, dpi),
-            hw,
-            hh,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            hinst,
-            ptr::null(),
+        let (hwnd, hud_hwnd, dpi) = create_deck_windows(
+            DECK_CLASS,
+            HUD_CLASS,
+            Some(deck_wnd_proc),
+            Some(hud_wnd_proc),
+            app_icon,
+            &model,
         );
 
         let is_demo = args.iter().any(|a| a.starts_with("--demo-"));
-        let live_mic = (!is_demo).then(|| LiveMicMonitor::start(app_dir.clone(), control));
+        let live_mic = (!is_demo).then(|| {
+            LiveMicMonitor::start(
+                app_dir.clone(),
+                ipc_dir.clone(),
+                control,
+                prefs.mic_device.clone(),
+            )
+        });
         let mut sh = DeckShell {
             model,
             ipc_dir,
             app_dir,
-            hits: Vec::with_capacity(24),
+            hits: Vec::with_capacity(32),
             main_hwnd: hwnd,
             hud_hwnd,
             tray: TrayController::default(),
@@ -750,9 +717,11 @@ fn main() {
             dib: RetainedDib::default(),
             fonts: FontCache::new(dpi),
             live_mic,
+            dictate,
             actions: ActionChannel::default(),
             tracking_leave: false,
             reduced_motion: query_reduced_motion(),
+            is_demo,
             demo_live: args.iter().any(|a| a == "--demo-live"),
             last_tick: Instant::now(),
             poll_count: 0,
@@ -760,11 +729,7 @@ fn main() {
         sh.update_hud(false);
         sh.update_tray(true);
 
-        let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-        RegisterHotKey(hwnd, HK_TOGGLE, mods, b'N' as u32);
-        RegisterHotKey(hwnd, HK_MODE, mods, b'S' as u32);
-        RegisterHotKey(hwnd, HK_MUTE, mods, b'M' as u32);
-        RegisterHotKey(hwnd, HK_ATT, mods, b'A' as u32);
+        register_deck_hotkeys(hwnd, HK_BASE, &sh.model.settings.prefs);
         SetTimer(hwnd, TIMER_POLL, 16, None);
 
         let show_muted = sh.model.control.muted;

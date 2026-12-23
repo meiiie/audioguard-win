@@ -28,6 +28,8 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     Sparkles,
+    Keyboard,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -38,7 +40,7 @@ struct Seg {
     y1: f32,
 }
 
-const ALL_ICONS: [Icon; 15] = [
+const ALL_ICONS: [Icon; 17] = [
     Icon::Mic,
     Icon::MicOff,
     Icon::AudioWaveform,
@@ -54,6 +56,8 @@ const ALL_ICONS: [Icon; 15] = [
     Icon::ChevronLeft,
     Icon::ChevronRight,
     Icon::Sparkles,
+    Icon::Keyboard,
+    Icon::Settings,
 ];
 
 fn icon_index(icon: Icon) -> usize {
@@ -73,10 +77,12 @@ fn icon_index(icon: Icon) -> usize {
         Icon::ChevronLeft => 12,
         Icon::ChevronRight => 13,
         Icon::Sparkles => 14,
+        Icon::Keyboard => 15,
+        Icon::Settings => 16,
     }
 }
 
-static ICON_CACHE: OnceLock<[Vec<Seg>; 15]> = OnceLock::new();
+static ICON_CACHE: OnceLock<[Vec<Seg>; 17]> = OnceLock::new();
 
 fn cached_segments(icon: Icon) -> &'static [Seg] {
     let tbl = ICON_CACHE.get_or_init(|| {
@@ -251,6 +257,21 @@ fn collect_icon_segments(icon: Icon, out: &mut Vec<Seg>) {
             );
             parse_path("M20 2v4 M22 4h-4", out);
             push_circle(4.0, 20.0, 1.8, 12, out);
+        }
+        Icon::Keyboard => {
+            push_round_rect(2.0, 4.0, 20.0, 16.0, 2.0, out);
+            parse_path(
+                "M6 8h.01 M10 8h.01 M14 8h.01 M18 8h.01 M8 12h.01 M12 12h.01 M16 12h.01 M7 16h10",
+                out,
+            );
+        }
+        Icon::Settings => {
+            push_circle(12.0, 12.0, 3.2, 18, out);
+            parse_path(
+                "M12 2.5v2.2 M12 19.3v2.2 M4.9 4.9l1.6 1.6 M17.5 17.5l1.6 1.6 M2.5 12h2.2 M19.3 12h2.2 M4.9 19.1l1.6-1.6 M17.5 6.5l1.6-1.6",
+                out,
+            );
+            push_circle(12.0, 12.0, 6.8, 24, out);
         }
     }
 }
@@ -646,6 +667,8 @@ mod tests {
             Icon::ChevronLeft,
             Icon::ChevronRight,
             Icon::Sparkles,
+            Icon::Keyboard,
+            Icon::Settings,
         ];
         for ic in icons {
             let mut segs = Vec::new();

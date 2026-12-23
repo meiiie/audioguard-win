@@ -3,7 +3,8 @@
 //! and Windows system-tray icon lifecycle.
 
 use std::f32::consts::TAU;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -11,17 +12,23 @@ use std::thread;
 use audio_core::{Frame, HOP};
 
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
-use crate::ipc::LiveTelemetry;
+use crate::ipc::{LiveControlState, LiveTelemetry};
 use crate::live_mic::{AuditionState, LiveMicMonitor};
+use crate::prefs::{AppPrefs, HotkeySlot};
 use crate::setup_actions::{ActionOutcome, SetupAction, execute_setup_action};
+use crate::ui::color::ThemePref;
 use crate::ui::i18n::{Lang, deck_strings};
-use crate::ui::state::{AudioSource, AuditionUi, BtnId, DeckModel, LiveFrame};
+use crate::ui::settings_state::{DictateUiState, SettingsTab};
+use crate::ui::state::{AudioSource, AuditionUi, BtnId, DeckModel, LiveFrame, View};
 use crate::win_platform::{create_status_icon, wide};
 
 /// Background setup action channel delivering live progress text + final outcome to the UI.
@@ -116,6 +123,116 @@ pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
         model.wave.voice_amp = 0.78;
         model.wave.noise_amp = 0.42;
     }
+    if args.iter().any(|a| a == "--demo-dictate-on") {
+        model.settings.dictate_state = DictateUiState::Running;
+        model.control.mode = 3;
+        model.mode_pill.set_target(3.0);
+        model.mode_pill.value = 3.0;
+        model.settings.has_h4_models = true;
+    }
+    if args.iter().any(|a| a == "--demo-settings-hotkeys") {
+        model.view = View::Settings;
+        model.settings.tab = SettingsTab::DictateHotkeys;
+        model.settings.dictate_state = DictateUiState::Running;
+    }
+    if args.iter().any(|a| a == "--demo-settings-audio") {
+        model.view = View::Settings;
+        model.settings.tab = SettingsTab::AudioModels;
+        model.settings.has_h4_models = true;
+        model.mic_name = "Realtek(R) Audio".into();
+        model.sys.models_ready = true;
+        model.sys.eq_apo_installed = true;
+        model.sys.eq_apo_mic_hooked = true;
+        model.sys.eq_apo_connected = true;
+    }
+}
+
+pub fn load_app_prefs(app_dir: &Path) -> AppPrefs {
+    fs::read_to_string(app_dir.join("prefs.ini"))
+        .map(|s| AppPrefs::decode_ini(&s))
+        .unwrap_or_default()
+}
+
+pub fn save_app_prefs(app_dir: &Path, prefs: &AppPrefs, lang: Lang, theme: ThemePref) {
+    let _ = fs::create_dir_all(app_dir);
+    let _ = fs::write(app_dir.join("prefs.ini"), prefs.encode_ini(lang, theme));
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn unregister_deck_hotkeys(hwnd: HWND, base_id: i32) {
+    if hwnd.is_null() {
+        return;
+    }
+    for slot in HotkeySlot::ALL {
+        unsafe { UnregisterHotKey(hwnd, base_id + slot.index() as i32) };
+    }
+}
+
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn register_deck_hotkeys(hwnd: HWND, base_id: i32, prefs: &AppPrefs) {
+    if hwnd.is_null() {
+        return;
+    }
+    unregister_deck_hotkeys(hwnd, base_id);
+    for slot in HotkeySlot::ALL {
+        let spec = prefs.hotkey(slot);
+        unsafe {
+            RegisterHotKey(
+                hwnd,
+                base_id + slot.index() as i32,
+                spec.mods | MOD_NOREPEAT,
+                spec.vk,
+            );
+        }
+    }
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegSetValueExW(
+        hkey: isize,
+        value_name: *const u16,
+        reserved: u32,
+        dw_type: u32,
+        data: *const u8,
+        cb_data: u32,
+    ) -> i32;
+    fn RegDeleteValueW(hkey: isize, value_name: *const u16) -> i32;
+}
+
+const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+const KEY_SET_VALUE: u32 = 0x0002;
+const REG_SZ: u32 = 1;
+
+/// Synchronizes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AudioGuardMicDeck`.
+pub fn sync_windows_autostart(enabled: bool) {
+    let sub = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let mut hkey: isize = 0;
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut hkey) };
+    if rc != 0 {
+        return;
+    }
+    let val_name = wide("AudioGuardMicDeck");
+    if enabled {
+        if let Ok(exe) = std::env::current_exe() {
+            let cmd = format!("\"{}\" --minimized", exe.display());
+            let wcmd = wide(&cmd);
+            let bytes = (wcmd.len() * 2) as u32;
+            unsafe {
+                RegSetValueExW(
+                    hkey,
+                    val_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    wcmd.as_ptr().cast(),
+                    bytes,
+                );
+            }
+        }
+    } else {
+        unsafe { RegDeleteValueW(hkey, val_name.as_ptr()) };
+    }
+    unsafe { RegCloseKey(hkey) };
 }
 
 /// Assembles the next pure `LiveFrame` from either live VST IPC telemetry or the local mic monitor.
@@ -340,24 +457,113 @@ unsafe extern "system" {
     fn waveInGetDevCapsW(u_device_id: usize, pwic: *mut WaveInCapsW, cbwic: u32) -> u32;
 }
 
+/// Enumerates all available Windows capture microphone names via `winmm`.
+pub fn enumerate_input_mics() -> Vec<String> {
+    let mut out = Vec::new();
+    unsafe {
+        let count = waveInGetNumDevs();
+        for id in 0..count {
+            let mut caps: WaveInCapsW = std::mem::zeroed();
+            if waveInGetDevCapsW(
+                id as usize,
+                &mut caps,
+                std::mem::size_of::<WaveInCapsW>() as u32,
+            ) == 0
+            {
+                let len = caps
+                    .sz_pname
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(caps.sz_pname.len());
+                let raw = String::from_utf16_lossy(&caps.sz_pname[..len]);
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && !out.iter().any(|s| s == trimmed) {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Resolves a chosen microphone display name to its `waveInOpen` device ID (`WAVE_MAPPER` for default).
+pub fn resolve_wavein_device_id(selected: &str) -> u32 {
+    const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
+    let target = selected.trim();
+    if target.is_empty() {
+        return WAVE_MAPPER;
+    }
+    unsafe {
+        let count = waveInGetNumDevs();
+        for id in 0..count {
+            let mut caps: WaveInCapsW = std::mem::zeroed();
+            if waveInGetDevCapsW(
+                id as usize,
+                &mut caps,
+                std::mem::size_of::<WaveInCapsW>() as u32,
+            ) == 0
+            {
+                let len = caps
+                    .sz_pname
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(caps.sz_pname.len());
+                let raw = String::from_utf16_lossy(&caps.sz_pname[..len]);
+                if raw.trim().eq_ignore_ascii_case(target) {
+                    return id;
+                }
+            }
+        }
+    }
+    WAVE_MAPPER
+}
+
 /// Queries the active default Windows capture microphone name.
 pub fn query_default_mic_name() -> Option<String> {
-    unsafe {
-        if waveInGetNumDevs() == 0 {
-            return None;
+    enumerate_input_mics().into_iter().next()
+}
+
+/// RAII guard that temporarily sets `audition_bypass = true` in cross-session IPC while
+/// recording the raw A/B audition sample, preventing double-filtering when Equalizer APO
+/// is active on the Windows microphone, and ALWAYS restores `audition_bypass = false` on drop.
+pub struct AuditionBypassGuard {
+    ipc_dir: PathBuf,
+    active: bool,
+}
+
+impl AuditionBypassGuard {
+    pub fn engage(ipc_dir: &Path, mut ctrl: LiveControlState) -> Self {
+        let mut cur = LiveControlState::read_from(ipc_dir).unwrap_or(ctrl);
+        cur.enabled = ctrl.enabled;
+        cur.muted = ctrl.muted;
+        cur.mode = ctrl.mode;
+        cur.mix = ctrl.mix;
+        cur.att_lim = ctrl.att_lim;
+        cur.cough_guard = ctrl.cough_guard;
+        cur.model_slot = ctrl.model_slot;
+        cur.audition_bypass = true;
+        cur.seq = cur.seq.wrapping_add(1).max(1);
+        ctrl = cur;
+        let ok = ctrl.write_to(ipc_dir).is_ok();
+        Self {
+            ipc_dir: ipc_dir.to_path_buf(),
+            active: ok,
         }
-        let mut caps: WaveInCapsW = std::mem::zeroed();
-        if waveInGetDevCapsW(0, &mut caps, std::mem::size_of::<WaveInCapsW>() as u32) != 0 {
-            return None;
+    }
+}
+
+impl Drop for AuditionBypassGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
         }
-        let len = caps
-            .sz_pname
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(caps.sz_pname.len());
-        let raw = String::from_utf16_lossy(&caps.sz_pname[..len]);
-        let trimmed = raw.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
+        if let Some(mut cur) = LiveControlState::read_from(&self.ipc_dir)
+            && cur.audition_bypass
+        {
+            cur.audition_bypass = false;
+            cur.seq = cur.seq.wrapping_add(1).max(1);
+            let _ = cur.write_to(&self.ipc_dir);
+        }
     }
 }
 

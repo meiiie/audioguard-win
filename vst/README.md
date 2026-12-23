@@ -1,6 +1,6 @@
 # AudioGuard-Win VST2 Plugin & Streamer Mic Deck
 
-Standalone 64-bit Windows VST 2.4 audio plugin (`audioguard_vst.dll`) and native Win32 live control deck (`audioguard_deck.exe`) wrapping AudioGuard-Win's pure-Rust AVX2+FMA **DeepFilterNet3-LL** denoiser and **HarmonicShield** (`v4.1 Universal` and `v6 SST`).
+Standalone 64-bit Windows VST 2.4 audio plugin (`audioguard_vst.dll`) and native Win32 live control deck (`audioguard_deck.exe`) wrapping AudioGuard-Win's pure-Rust AVX2+FMA **DeepFilterNet3-LL** denoiser, **HarmonicShield** (`v4.1 Universal`, `v6 SST`, and `v7 SF-MRTSRC`), **0 ms causal `CoughGuard`**, optional **P41_H4 Beta** 0 ms folded LoRA weights, **Bài 18 Voice-to-Keyboard Dictation (`F8`)**, and a customizable **Settings & Hotkeys** view.
 
 Use it directly inside **Equalizer APO** (filtering your physical Windows microphone globally for Discord, Zoom, Zalo, and games — without VB-CABLE or disabling Secure Boot) or inside **OBS Studio**, **Reaper**, **Audacity**, and **VoiceMeeter**.
 
@@ -8,19 +8,20 @@ Use it directly inside **Equalizer APO** (filtering your physical Windows microp
 
 Control your physical microphone mid-call or mid-game without opening Equalizer APO or restarting your voice app:
 
-| Global Hotkey | Action | Behavior |
+| Global Hotkey (Customizable in Settings) | Action | Behavior |
 |---|---|---|
 | `Ctrl+Alt+N` | Toggle Filter (`ON` / `BYPASS`) | 20 ms phase-exact STFT crossfade (keeps DFN3-LL warm, zero click) |
-| `Ctrl+Alt+S` | Cycle Mode | `Speech (DFN3-LL)` → `Universal (Speech+Sing v4.1)` → `Singing (Shield v6)` |
+| `Ctrl+Alt+S` | Cycle Mode | `Speech` → `Universal (v4.1)` → `Singing (v6 SST)` → `Singing Max (v7 MR-TSRC)` |
 | `Ctrl+Alt+M` | Streamer Mic Mute | 10 ms smooth ramp to silence (`0` click), pins crimson corner HUD |
 | `Ctrl+Alt+A` | Cycle Strength | `Max (100 dB)` → `Natural (20 dB)` → `Light (12 dB)` |
+| `Ctrl+Alt+D` | Toggle Voice Typing (`F8`) | Starts/stops Bài 18 offline Vietnamese/English keyboard dictation (`Zipformer-Vi <0.2s` / `Auto-Vi`) |
 
 Features:
 - **Deterministic Studio Desktop v5 (`#![forbid(unsafe_code)]` `vst/src/ui/`):**
   - **Official The Wiii Lab × AudioGuard Brand System (`vst/src/ui/brand.rs`, `vst/build.rs`):** renders the canonical 256×256 cubic Bézier **Neko Peek** vector mark (`the-wiii-lab/.github` & `meiiie/wiii`) via 4×4 supersampled scanline coverage + linear-light gamma-2.2 compositing, strictly obeying `BRAND_SYSTEM.md` (Milk `#F5F0E6` ivory body, Cocoa `#2A2928` eyes, lifted `#666363`/`#858080` tail on dark tiles, calm `Peek` → `Mochi` → `Nap` behavioral states with zero forbidden accessories or sad error faces). Procedurally embeds an **8-resolution Win32 `.ico` (`256px` PNG-in-ICO + `128/64/48/32/24/20/16px` DIB)** at compile time with zero binary assets in Git.
   - **Real-Time Living Audio, 15s RAM A/B Studio & 1-Click Full Auto-Setup (`vst/src/live_mic.rs`, `vst/src/setup_actions.rs`, `vst/auto_eqapo_mic.ps1`):** opens the default Windows microphone in RAM when visible (`winmm.dll` 48 kHz, closed immediately when hidden/muted), drives all 37 vertical Wiii Lab spectrum bars from real Goertzel frequency-band energies (`85 Hz – 7.6 kHz`), displays live hardware mic name + real measured dB noise cut + real `Dfn3Engine` CPU `ms/hop`, provides a self-paced **up-to-15 s RAM-only A/B mic audition** (`Test mic` → `Done`) with persistent **`Raw`**, **`Filtered`** (re-runs `Dfn3Engine` live when you switch Mode/Cut and reports real dB reduction), and **`Retake`** pills, probes real Equalizer APO capture-device hooks via read-only `HKLM` inspection, automates **Equalizer APO 1.4.2** direct download (pinned SHA-256 `7403be74...`, zero browser/ad pages) + silent `/S` install + Windows UI Automation default-microphone selection (`auto_eqapo_mic.ps1` driving Equalizer APO's own `DeviceSelector.exe` & `DeviceTestDialog`) + static-CRT (`+crt-static`, zero `VCRUNTIME140.dll`) VST2 `Stage: capture` hookup under **one single UAC confirmation** with live step-by-step progress, and responds with native `IDC_HAND` pointer cursors + `WM_MOUSELEAVE` cleanup.
 - **System Tray + Per-Pixel Alpha Floating HUD:** 32×32 Neko Peek status-ringed tray/window icon (cobalt = active, teal = voice, amber = paused, crimson = muted) and per-pixel anti-aliased non-focus-stealing top-right HUD capsule (`UpdateLayeredWindow` + `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, auto-hides after 1.8 s when unmuted, stays pinned crimson while muted).
-- **Macro CLI for Stream Deck / AutoHotkey / gaming mice:** run `audioguard_deck.exe --cmd <action>` (supports `toggle`, `on`, `off`, `mute`, `unmute`, `mute-toggle`, `mode [0|1|2]`, `att [max|natural|light]`, `mix <0..100>`, `status`).
+- **Macro CLI for Stream Deck / AutoHotkey / gaming mice:** run `audioguard_deck.exe --cmd <action>` (supports `toggle`, `on`, `off`, `mute`, `unmute`, `mute-toggle`, `mode [0|1|2|3|v7]`, `att [max|natural|light]`, `cough [on|off|toggle]`, `model [stock|h4]`, `mix <0..100>`, `status`).
 - **Cross-session IPC with zero Admin at runtime:** communicates via 32-byte CRC32-protected `C:\Users\Public\AudioGuard\live_state.bin` and `live_telemetry.bin` (Windows default ACLs grant both `NT AUTHORITY\INTERACTIVE` and `audiodg.exe`'s `NT AUTHORITY\LOCAL SERVICE` access).
 
 ## Quick install (`.exe`, `.msi`, or 1-line PowerShell)

@@ -4,7 +4,6 @@
 //! The Wiii Lab's Neko Peek inside status-ringed tray/window icons.
 
 use std::ffi::OsStr;
-use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -177,29 +176,13 @@ pub fn default_app_dir() -> PathBuf {
 }
 
 pub fn load_prefs(app_dir: &Path) -> (Option<Lang>, Option<ThemePref>) {
-    let Ok(txt) = fs::read_to_string(app_dir.join("prefs.ini")) else {
-        return (None, None);
-    };
-    let mut lang = None;
-    let mut theme = None;
-    for line in txt.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            match k.trim() {
-                "lang" => lang = Lang::parse(v),
-                "theme" => theme = ThemePref::parse(v),
-                _ => {}
-            }
-        }
-    }
-    (lang, theme)
+    let p = crate::deck_bridge::load_app_prefs(app_dir);
+    (p.lang, p.theme)
 }
 
 pub fn save_prefs(app_dir: &Path, lang: Lang, theme: ThemePref) {
-    let _ = fs::create_dir_all(app_dir);
-    let _ = fs::write(
-        app_dir.join("prefs.ini"),
-        format!("lang={}\ntheme={}\n", lang.code(), theme.as_str()),
-    );
+    let p = crate::deck_bridge::load_app_prefs(app_dir);
+    crate::deck_bridge::save_app_prefs(app_dir, &p, lang, theme);
 }
 
 fn has_ll_models(dir: &Path) -> bool {
@@ -653,9 +636,23 @@ pub fn run_deck_cli_cmd(args: &[String], deck_class: &str, wm_sync: u32) -> i32 
                 "0" | "speech" | "voice" => 0,
                 "1" | "universal" | "univ" | "balanced" => 1,
                 "2" | "singing" | "sing" | "v6" => 2,
-                _ => (st.mode + 1) % 3,
+                "3" | "v7" | "sing7" | "mrtsrc" => 3,
+                _ => (st.mode + 1) % 4,
             };
             st.enabled = true;
+        }
+        "cough" => {
+            st.cough_guard = match args.get(1).map(String::as_str).unwrap_or("toggle") {
+                "on" | "1" | "true" => true,
+                "off" | "0" | "false" => false,
+                _ => !st.cough_guard,
+            };
+        }
+        "model" => {
+            st.model_slot = match args.get(1).map(String::as_str).unwrap_or("stock") {
+                "1" | "h4" | "beta" => 1,
+                _ => 0,
+            };
         }
         "att" => {
             st.att_lim = match args.get(1).map(String::as_str).unwrap_or("next") {

@@ -6,106 +6,34 @@
 //! is closed immediately whenever the window is hidden, muted, or playing back A/B audio
 //! (eliminating acoustic feedback on laptop speakers).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use audio_core::{Frame, HOP};
+use audio_core::HOP;
 
-use crate::deck_bridge::{SPECTRUM_BANDS, compute_37_bands, query_default_mic_name, rms_db};
+use crate::deck_bridge::{
+    AuditionBypassGuard, SPECTRUM_BANDS, compute_37_bands, query_default_mic_name,
+    resolve_wavein_device_id, rms_db,
+};
 use crate::dfn3_ll::{Dfn3Engine, ShieldMode};
 use crate::ipc::LiveControlState;
-use crate::setup_actions::find_local_models_dir;
+use crate::model_paths::{MODEL_SLOT_H4_BETA, MODEL_SLOT_STOCK, discover_models_dir_for_slot};
+use crate::win_audio_io::{
+    HWaveOut, WHDR_DONE, WaveHdr, WaveInSession, default_wave_out_id, pcm_48k_mono, waveOutClose,
+    waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite,
+};
 
-const SAMPLE_RATE: u32 = 48_000;
 const AUDITION_MAX_HOPS: usize = 1_500; // Up to 15.0 seconds @ 10 ms/hop (RAM-only, ~1.44 MB)
-const NUM_BUFS: usize = 4;
 
 const CMD_NONE: u8 = 0;
 const CMD_RECORD: u8 = 1;
 const CMD_PLAY_RAW: u8 = 2;
 const CMD_PLAY_CLEAN: u8 = 3;
 const CMD_STOP: u8 = 4;
-
-const WAVE_FORMAT_PCM: u16 = 1;
-const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
-const WHDR_DONE: u32 = 0x0000_0001;
-
-type HWaveIn = *mut std::ffi::c_void;
-type HWaveOut = *mut std::ffi::c_void;
-type MmResult = u32;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct WaveFormatEx {
-    w_format_tag: u16,
-    n_channels: u16,
-    n_samples_per_sec: u32,
-    n_avg_bytes_per_sec: u32,
-    n_block_align: u16,
-    w_bits_per_sample: u16,
-    cb_size: u16,
-}
-
-#[repr(C)]
-struct WaveHdr {
-    lp_data: *mut u8,
-    dw_buffer_length: u32,
-    dw_bytes_recorded: u32,
-    dw_user: usize,
-    dw_flags: u32,
-    dw_loops: u32,
-    lp_next: *mut WaveHdr,
-    reserved: usize,
-}
-
-#[link(name = "winmm")]
-unsafe extern "system" {
-    fn waveInOpen(
-        phwi: *mut HWaveIn,
-        u_device_id: u32,
-        pwfx: *const WaveFormatEx,
-        dw_callback: usize,
-        dw_instance: usize,
-        fdw_open: u32,
-    ) -> MmResult;
-    fn waveInPrepareHeader(hwi: HWaveIn, pwh: *mut WaveHdr, cbwh: u32) -> MmResult;
-    fn waveInUnprepareHeader(hwi: HWaveIn, pwh: *mut WaveHdr, cbwh: u32) -> MmResult;
-    fn waveInAddBuffer(hwi: HWaveIn, pwh: *mut WaveHdr, cbwh: u32) -> MmResult;
-    fn waveInStart(hwi: HWaveIn) -> MmResult;
-    fn waveInStop(hwi: HWaveIn) -> MmResult;
-    fn waveInReset(hwi: HWaveIn) -> MmResult;
-    fn waveInClose(hwi: HWaveIn) -> MmResult;
-
-    fn waveOutOpen(
-        phwo: *mut HWaveOut,
-        u_device_id: u32,
-        pwfx: *const WaveFormatEx,
-        dw_callback: usize,
-        dw_instance: usize,
-        fdw_open: u32,
-    ) -> MmResult;
-    fn waveOutPrepareHeader(hwo: HWaveOut, pwh: *mut WaveHdr, cbwh: u32) -> MmResult;
-    fn waveOutUnprepareHeader(hwo: HWaveOut, pwh: *mut WaveHdr, cbwh: u32) -> MmResult;
-    fn waveOutWrite(hwo: HWaveOut, pwh: *mut WaveHdr, cbwh: u32) -> MmResult;
-    fn waveOutReset(hwo: HWaveOut) -> MmResult;
-    fn waveOutClose(hwo: HWaveOut) -> MmResult;
-}
-
-fn pcm_48k_mono() -> WaveFormatEx {
-    WaveFormatEx {
-        w_format_tag: WAVE_FORMAT_PCM,
-        n_channels: 1,
-        n_samples_per_sec: SAMPLE_RATE,
-        n_avg_bytes_per_sec: SAMPLE_RATE * 2,
-        n_block_align: 2,
-        w_bits_per_sample: 16,
-        cb_size: 0,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AuditionState {
@@ -135,6 +63,7 @@ pub struct LiveMicSnapshot {
     pub mic_active: bool,
     pub mic_name: String,
     pub has_engine: bool,
+    pub has_h4_models: bool,
     pub in_peak: f32,
     pub out_peak: f32,
     pub in_db: f32,
@@ -151,6 +80,7 @@ impl Default for LiveMicSnapshot {
             mic_active: false,
             mic_name: String::new(),
             has_engine: false,
+            has_h4_models: false,
             in_peak: 0.0,
             out_peak: 0.0,
             in_db: -72.0,
@@ -168,6 +98,7 @@ struct SharedState {
     want_capture: AtomicBool,
     audition_cmd: AtomicU8,
     control: Mutex<LiveControlState>,
+    mic_device: Mutex<String>,
     snap: Mutex<LiveMicSnapshot>,
 }
 
@@ -177,10 +108,21 @@ pub struct LiveMicMonitor {
 }
 
 impl LiveMicMonitor {
-    pub fn start(app_dir: PathBuf, initial_control: LiveControlState) -> Self {
-        let mic_name = query_default_mic_name().unwrap_or_default();
+    pub fn start(
+        app_dir: PathBuf,
+        ipc_dir: PathBuf,
+        initial_control: LiveControlState,
+        initial_mic: String,
+    ) -> Self {
+        let mic_name = if initial_mic.trim().is_empty() {
+            query_default_mic_name().unwrap_or_default()
+        } else {
+            initial_mic.clone()
+        };
+        let has_h4 = discover_models_dir_for_slot(MODEL_SLOT_H4_BETA, Some(&app_dir)).is_some();
         let init_snap = LiveMicSnapshot {
             mic_name,
+            has_h4_models: has_h4,
             ..LiveMicSnapshot::default()
         };
         let shared = Arc::new(SharedState {
@@ -188,16 +130,23 @@ impl LiveMicMonitor {
             want_capture: AtomicBool::new(false),
             audition_cmd: AtomicU8::new(CMD_NONE),
             control: Mutex::new(initial_control),
+            mic_device: Mutex::new(initial_mic),
             snap: Mutex::new(init_snap),
         });
         let worker_shared = Arc::clone(&shared);
         let handle = thread::Builder::new()
             .name("ag-live-mic".into())
-            .spawn(move || mic_worker_loop(worker_shared, app_dir))
+            .spawn(move || mic_worker_loop(worker_shared, app_dir, ipc_dir))
             .ok();
         Self {
             shared,
             thread: handle,
+        }
+    }
+
+    pub fn set_mic_device(&self, name: String) {
+        if let Ok(mut g) = self.shared.mic_device.lock() {
+            *g = name;
         }
     }
 
@@ -275,87 +224,6 @@ impl Drop for LiveMicMonitor {
     }
 }
 
-struct WaveInSession {
-    handle: HWaveIn,
-    bufs: Box<[[i16; HOP]; NUM_BUFS]>,
-    hdrs: Box<[WaveHdr; NUM_BUFS]>,
-    cursor: usize,
-}
-
-impl WaveInSession {
-    fn open() -> Option<Self> {
-        let fmt = pcm_48k_mono();
-        let mut handle: HWaveIn = ptr::null_mut();
-        let rc = unsafe { waveInOpen(&mut handle, WAVE_MAPPER, &fmt, 0, 0, 0) };
-        if rc != 0 || handle.is_null() {
-            return None;
-        }
-        let mut bufs = Box::new([[0i16; HOP]; NUM_BUFS]);
-        let mut hdrs: Box<[WaveHdr; NUM_BUFS]> = Box::new(unsafe { std::mem::zeroed() });
-        let hdr_sz = std::mem::size_of::<WaveHdr>() as u32;
-        let buf_bytes = (HOP * 2) as u32;
-        for i in 0..NUM_BUFS {
-            hdrs[i].lp_data = bufs[i].as_mut_ptr().cast();
-            hdrs[i].dw_buffer_length = buf_bytes;
-            unsafe {
-                if waveInPrepareHeader(handle, &mut hdrs[i], hdr_sz) != 0
-                    || waveInAddBuffer(handle, &mut hdrs[i], hdr_sz) != 0
-                {
-                    let _ = waveInClose(handle);
-                    return None;
-                }
-            }
-        }
-        if unsafe { waveInStart(handle) } != 0 {
-            Self::teardown(handle, &mut hdrs);
-            return None;
-        }
-        Some(Self {
-            handle,
-            bufs,
-            hdrs,
-            cursor: 0,
-        })
-    }
-
-    fn poll_hop(&mut self) -> Option<Frame> {
-        let idx = self.cursor;
-        let flags = unsafe { ptr::read_volatile(&self.hdrs[idx].dw_flags) };
-        if (flags & WHDR_DONE) == 0 {
-            return None;
-        }
-        let mut frame = [0.0f32; HOP];
-        for (dst, &s) in frame.iter_mut().zip(&self.bufs[idx]) {
-            *dst = f32::from(s) * (1.0 / 32768.0);
-        }
-        unsafe {
-            ptr::write_volatile(&mut self.hdrs[idx].dw_flags, flags & !WHDR_DONE);
-            let hdr_sz = std::mem::size_of::<WaveHdr>() as u32;
-            let _ = waveInAddBuffer(self.handle, &mut self.hdrs[idx], hdr_sz);
-        }
-        self.cursor = (idx + 1) % NUM_BUFS;
-        Some(frame)
-    }
-
-    fn teardown(handle: HWaveIn, hdrs: &mut [WaveHdr; NUM_BUFS]) {
-        let hdr_sz = std::mem::size_of::<WaveHdr>() as u32;
-        unsafe {
-            let _ = waveInStop(handle);
-            let _ = waveInReset(handle);
-            for h in hdrs.iter_mut() {
-                let _ = waveInUnprepareHeader(handle, h, hdr_sz);
-            }
-            let _ = waveInClose(handle);
-        }
-    }
-}
-
-impl Drop for WaveInSession {
-    fn drop(&mut self) {
-        Self::teardown(self.handle, &mut self.hdrs);
-    }
-}
-
 fn render_clean_take(
     engine: &mut Option<Box<Dfn3Engine>>,
     raw_pcm: &[i16],
@@ -371,6 +239,7 @@ fn render_clean_take(
     eng.reset();
     let mode = ShieldMode::from_param(ctrl.mode_param());
     let att_db = ctrl.att_db();
+    let cough_guard = ctrl.cough_guard;
     // Prime DFN3-LL ERB/unit statistics on the recording's own initial 150 ms so hop 0 is converged.
     let warmup = n_hops.min(15);
     let mut fr = [0.0f32; HOP];
@@ -378,7 +247,7 @@ fn render_clean_take(
         for (dst, &s) in fr.iter_mut().zip(&raw_pcm[h * HOP..(h + 1) * HOP]) {
             *dst = f32::from(s) * (1.0 / 32768.0);
         }
-        let _ = eng.process_hop(&fr, mode, 1.0, att_db);
+        let _ = eng.process_hop_ext(&fr, mode, 1.0, att_db, false);
     }
 
     let mut clean = Vec::with_capacity(n_hops * HOP);
@@ -390,7 +259,7 @@ fn render_clean_take(
             *dst = v;
             in_e += f64::from(v) * f64::from(v);
         }
-        let out = eng.process_hop(&fr, mode, 1.0, att_db);
+        let out = eng.process_hop_ext(&fr, mode, 1.0, att_db, cough_guard);
         for &y in &out {
             out_e += f64::from(y) * f64::from(y);
             clean.push((y.clamp(-1.0, 1.0) * 32767.0).round() as i16);
@@ -416,7 +285,8 @@ fn play_pcm_blocking(
     }
     let fmt = pcm_48k_mono();
     let mut hwo: HWaveOut = ptr::null_mut();
-    if unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, 0) } != 0 || hwo.is_null() {
+    if unsafe { waveOutOpen(&mut hwo, default_wave_out_id(), &fmt, 0, 0, 0) } != 0 || hwo.is_null()
+    {
         return;
     }
     let mut data = pcm_samples.to_vec();
@@ -496,17 +366,41 @@ struct AuditionTake {
     clean_pcm: Vec<i16>,
     clean_mode: u32,
     clean_att_bits: u32,
+    clean_cough: bool,
+    clean_slot: u8,
     duration_s: f32,
     cut_db: f32,
 }
 
-fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
-    let mut engine = find_local_models_dir(&app_dir).and_then(|d| Dfn3Engine::load(&d).ok());
+fn load_engine_for_slot(app_dir: &Path, slot: u8) -> (Option<Box<Dfn3Engine>>, u8) {
+    if let Some(d) = discover_models_dir_for_slot(slot, Some(app_dir))
+        && let Ok(e) = Dfn3Engine::load(&d)
+    {
+        return (Some(e), slot);
+    }
+    if slot != MODEL_SLOT_STOCK
+        && let Some(d) = discover_models_dir_for_slot(MODEL_SLOT_STOCK, Some(app_dir))
+        && let Ok(e) = Dfn3Engine::load(&d)
+    {
+        return (Some(e), MODEL_SLOT_STOCK);
+    }
+    (None, MODEL_SLOT_STOCK)
+}
+
+fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf) {
+    let init_slot = shared
+        .control
+        .lock()
+        .map_or(MODEL_SLOT_STOCK, |g| g.model_slot);
+    let (mut engine, mut loaded_slot) = load_engine_for_slot(&app_dir, init_slot);
     if let Ok(mut g) = shared.snap.lock() {
         g.has_engine = engine.is_some();
+        g.has_h4_models =
+            discover_models_dir_for_slot(MODEL_SLOT_H4_BETA, Some(&app_dir)).is_some();
     }
 
     let mut session: Option<WaveInSession> = None;
+    let mut open_mic_name = String::new();
     let mut saved_take: Option<AuditionTake> = None;
     let mut smooth_bands = [0.0f32; SPECTRUM_BANDS];
     let mut smooth_red = 0.0f32;
@@ -514,15 +408,33 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
     let mut last_probe = Instant::now();
 
     while !shared.stop.load(Ordering::Relaxed) {
-        if engine.is_none()
-            && last_probe.elapsed() >= Duration::from_secs(3)
-            && let Some(dir) = find_local_models_dir(&app_dir)
+        let want_slot = shared
+            .control
+            .lock()
+            .map_or(MODEL_SLOT_STOCK, |g| g.model_slot);
+        if (engine.is_none() && last_probe.elapsed() >= Duration::from_secs(3))
+            || (engine.is_some() && want_slot != loaded_slot)
         {
             last_probe = Instant::now();
-            engine = Dfn3Engine::load(&dir).ok();
+            let (new_eng, actual_slot) = load_engine_for_slot(&app_dir, want_slot);
+            if new_eng.is_some() {
+                engine = new_eng;
+                loaded_slot = actual_slot;
+            }
             if let Ok(mut g) = shared.snap.lock() {
                 g.has_engine = engine.is_some();
+                g.has_h4_models =
+                    discover_models_dir_for_slot(MODEL_SLOT_H4_BETA, Some(&app_dir)).is_some();
             }
+        }
+
+        let want_mic = shared
+            .mic_device
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if session.is_some() && want_mic != open_mic_name {
+            session = None;
         }
 
         // 1. Handle interactive RAM-only A/B microphone recording & replay commands
@@ -540,9 +452,12 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
             continue;
         }
         if cmd == CMD_RECORD {
-            if session.is_none() {
-                session = WaveInSession::open();
-            }
+            // Engage temporary VST bypass via IPC so Equalizer APO passes 100% true raw mic audio!
+            let rec_ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
+            let _bypass_guard = AuditionBypassGuard::engage(&ipc_dir, rec_ctrl);
+            thread::sleep(Duration::from_millis(55));
+            session = WaveInSession::open(resolve_wavein_device_id(&want_mic));
+            open_mic_name = want_mic.clone();
             if let Some(ref mut cap) = session {
                 let mut raw_pcm = Vec::with_capacity(AUDITION_MAX_HOPS * HOP);
                 let mut hops = 0usize;
@@ -586,8 +501,9 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
                         thread::sleep(Duration::from_millis(4));
                     }
                 }
-                // Close microphone immediately after recording so speaker playback never feeds back.
+                // Close microphone & release VST bypass immediately after recording.
                 session = None;
+                drop(_bypass_guard);
                 if hops >= 30 && !shared.stop.load(Ordering::Relaxed) {
                     let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
                     let (clean_pcm, cut_db) = render_clean_take(&mut engine, &raw_pcm, ctrl);
@@ -597,6 +513,8 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
                         clean_pcm,
                         clean_mode: ctrl.mode,
                         clean_att_bits: ctrl.att_lim.to_bits(),
+                        clean_cough: ctrl.cough_guard,
+                        clean_slot: loaded_slot,
                         duration_s,
                         cut_db,
                     });
@@ -620,12 +538,17 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
                 let is_clean = cmd == CMD_PLAY_CLEAN;
                 if is_clean {
                     let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
-                    if ctrl.mode != take.clean_mode || ctrl.att_lim.to_bits() != take.clean_att_bits
+                    if ctrl.mode != take.clean_mode
+                        || ctrl.att_lim.to_bits() != take.clean_att_bits
+                        || ctrl.cough_guard != take.clean_cough
+                        || loaded_slot != take.clean_slot
                     {
                         let (clean, cut_db) = render_clean_take(&mut engine, &take.raw_pcm, ctrl);
                         take.clean_pcm = clean;
                         take.clean_mode = ctrl.mode;
                         take.clean_att_bits = ctrl.att_lim.to_bits();
+                        take.clean_cough = ctrl.cough_guard;
+                        take.clean_slot = loaded_slot;
                         take.cut_db = cut_db;
                     }
                 }
@@ -673,7 +596,8 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
         }
 
         if session.is_none() {
-            session = WaveInSession::open();
+            session = WaveInSession::open(resolve_wavein_device_id(&want_mic));
+            open_mic_name = want_mic.clone();
             if session.is_none() {
                 if let Ok(mut g) = shared.snap.lock() {
                     g.mic_active = false;
@@ -683,9 +607,11 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
             }
             if let Ok(mut g) = shared.snap.lock() {
                 g.mic_active = true;
-                if g.mic_name.is_empty() {
-                    g.mic_name = query_default_mic_name().unwrap_or_default();
-                }
+                g.mic_name = if want_mic.trim().is_empty() {
+                    query_default_mic_name().unwrap_or_default()
+                } else {
+                    want_mic.clone()
+                };
             }
         }
 
@@ -700,7 +626,8 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf) {
                 {
                     let mode = ShieldMode::from_param(ctrl.mode_param());
                     let t0 = Instant::now();
-                    let y = eng.process_hop(&fr, mode, ctrl.mix, ctrl.att_db());
+                    let y =
+                        eng.process_hop_ext(&fr, mode, ctrl.mix, ctrl.att_db(), ctrl.cough_guard);
                     (y, t0.elapsed().as_secs_f32() * 1000.0)
                 } else {
                     (fr, 0.0)
@@ -753,6 +680,8 @@ mod tests {
 
     #[test]
     fn goertzel_37_bands_resolve_pitch_and_silence_accurately() {
+        use crate::win_audio_io::SAMPLE_RATE;
+        use audio_core::Frame;
         let silence = [0.0f32; HOP];
         let sb = compute_37_bands(&silence);
         assert!(sb.iter().all(|&v| v < 0.01));

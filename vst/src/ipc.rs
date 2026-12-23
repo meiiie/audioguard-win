@@ -57,9 +57,12 @@ pub struct LiveControlState {
     pub seq: u32,
     pub enabled: bool,
     pub muted: bool,
-    pub mode: u32, // 0 = Speech, 1 = Universal v4.1, 2 = Singing v6
+    pub mode: u32, // 0 = Speech, 1 = Universal v4.1, 2 = Singing v6, 3 = SingingMax v7
     pub mix: f32,
     pub att_lim: f32, // 0.0..=1.0 -> 6..100 dB
+    pub cough_guard: bool,
+    pub audition_bypass: bool,
+    pub model_slot: u8, // 0 = Stock DFN3-LL (MIT), 1 = P41_H4 Beta (0 ms Folded LoRA)
 }
 
 impl Default for LiveControlState {
@@ -71,6 +74,9 @@ impl Default for LiveControlState {
             mode: 1,
             mix: 1.0,
             att_lim: 1.0,
+            cough_guard: true,
+            audition_bypass: false,
+            model_slot: 0,
         }
     }
 }
@@ -79,7 +85,8 @@ impl LiveControlState {
     pub fn mode_param(self) -> f32 {
         match self.mode {
             0 => 0.0,
-            1 => 0.5,
+            1 => 0.35,
+            2 => 0.70,
             _ => 1.0,
         }
     }
@@ -87,8 +94,9 @@ impl LiveControlState {
     pub fn mode_name(self) -> &'static str {
         match self.mode {
             0 => "Speech (DFN3-LL)",
-            1 => "Universal (Speech+Sing)",
-            _ => "Singing (Shield v6)",
+            1 => "Universal (v4.1)",
+            2 => "Singing (v6 SST)",
+            _ => "Singing Max (v7 MR-TSRC)",
         }
     }
 
@@ -98,14 +106,18 @@ impl LiveControlState {
 
     pub fn encode(self) -> [u8; PAYLOAD_BYTES] {
         let mut buf = [0u8; PAYLOAD_BYTES];
-        let flags = u32::from(self.enabled) | (u32::from(self.muted) << 1);
+        let flags = u32::from(self.enabled)
+            | (u32::from(self.muted) << 1)
+            | (u32::from(self.cough_guard) << 2)
+            | (u32::from(self.audition_bypass) << 3);
+        let extra = u32::from(self.model_slot.min(1));
         buf[0..4].copy_from_slice(&CTRL_MAGIC.to_le_bytes());
         buf[4..8].copy_from_slice(&self.seq.to_le_bytes());
         buf[8..12].copy_from_slice(&flags.to_le_bytes());
-        buf[12..16].copy_from_slice(&self.mode.min(2).to_le_bytes());
+        buf[12..16].copy_from_slice(&self.mode.min(3).to_le_bytes());
         buf[16..20].copy_from_slice(&self.mix.clamp(0.0, 1.0).to_bits().to_le_bytes());
         buf[20..24].copy_from_slice(&self.att_lim.clamp(0.0, 1.0).to_bits().to_le_bytes());
-        buf[24..28].copy_from_slice(&0u32.to_le_bytes());
+        buf[24..28].copy_from_slice(&extra.to_le_bytes());
         let sum = crc32(&buf[0..28]);
         buf[28..32].copy_from_slice(&sum.to_le_bytes());
         buf
@@ -125,9 +137,10 @@ impl LiveControlState {
         }
         let seq = u32::from_le_bytes(buf[4..8].try_into().ok()?);
         let flags = u32::from_le_bytes(buf[8..12].try_into().ok()?);
-        let mode = u32::from_le_bytes(buf[12..16].try_into().ok()?).min(2);
+        let mode = u32::from_le_bytes(buf[12..16].try_into().ok()?).min(3);
         let mix = f32::from_bits(u32::from_le_bytes(buf[16..20].try_into().ok()?));
         let att_lim = f32::from_bits(u32::from_le_bytes(buf[20..24].try_into().ok()?));
+        let extra = u32::from_le_bytes(buf[24..28].try_into().ok()?);
         if !mix.is_finite() || !att_lim.is_finite() {
             return None;
         }
@@ -138,6 +151,9 @@ impl LiveControlState {
             mode,
             mix: mix.clamp(0.0, 1.0),
             att_lim: att_lim.clamp(0.0, 1.0),
+            cough_guard: (flags & 4) != 0,
+            audition_bypass: (flags & 8) != 0,
+            model_slot: (extra & 0xFF).min(1) as u8,
         })
     }
 
@@ -173,7 +189,7 @@ impl LiveTelemetry {
         let flags = u32::from(self.enabled)
             | (u32::from(self.muted) << 1)
             | (u32::from(self.has_models) << 2)
-            | ((self.mode.min(2)) << 4);
+            | ((self.mode.min(3)) << 4);
         buf[0..4].copy_from_slice(&TELEM_MAGIC.to_le_bytes());
         buf[4..12].copy_from_slice(&self.heartbeat_ms.to_le_bytes());
         buf[12..16].copy_from_slice(&self.in_peak.clamp(0.0, 1.0).to_bits().to_le_bytes());
@@ -212,7 +228,7 @@ impl LiveTelemetry {
             enabled: (flags & 1) != 0,
             muted: (flags & 2) != 0,
             has_models: (flags & 4) != 0,
-            mode: ((flags >> 4) & 3).min(2),
+            mode: ((flags >> 4) & 3).min(3),
         })
     }
 

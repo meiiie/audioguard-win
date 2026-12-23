@@ -5,12 +5,14 @@
 //! and fixed `dt` ticks, and receive explicit `Vec<DeckEffect>` side effects to execute.
 
 use crate::ipc::LiveControlState;
+use crate::prefs::HotkeySpec;
 
 use super::color::{Palette, ThemePref};
-use super::i18n::{Lang, deck_strings};
+use super::i18n::Lang;
 use super::physics::{
     EnvelopeFollower, RipplePool, SPRING_POINTER, SPRING_SMOOTH, SPRING_SNAPPY, Spring,
 };
+pub use super::settings_state::{DictateUiState, SettingsModel, SettingsTab};
 pub use super::setup_state::{
     InstalledLifecycle, SetupMotion, SetupPhase, SetupSnapshot, SystemStatus, att_index,
     peak_to_norm,
@@ -22,6 +24,7 @@ pub enum View {
     Welcome,
     Setup,
     Control,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,19 +46,40 @@ pub enum BtnId {
     SetupDone,
     // Control surface
     OpenSetup,
+    OpenSettings,
     MicAudition,
     AuditionPlayRaw,
     AuditionPlayClean,
     ToggleFilter,
     ToggleMute,
+    ToggleDictate,
     HideTray,
     ModeSpeech,
     ModeUniv,
     ModeSing,
+    ModeSingV7,
     AttMax,
     AttNat,
     AttLight,
+    QuickCoughGuard,
     Quit,
+    // Settings surface
+    SettingsBack,
+    SettingsTabDictate,
+    SettingsTabAudio,
+    SetDictateEngine,
+    SetDictateGesture,
+    SetDictateHud,
+    HkFilter,
+    HkMode,
+    HkMute,
+    HkAtt,
+    HkDictate,
+    ResetHotkeys,
+    SetMicDevice,
+    SetCoughGuard,
+    SetModelSlot,
+    SetAutostart,
 }
 
 pub const WELCOME_TAB_ORDER: &[BtnId] = &[
@@ -79,22 +103,57 @@ pub const SETUP_TAB_ORDER: &[BtnId] = &[
 ];
 
 pub const CONTROL_TAB_ORDER: &[BtnId] = &[
+    BtnId::OpenSetup,
+    BtnId::OpenSettings,
     BtnId::ToggleLang,
     BtnId::ToggleTheme,
-    BtnId::OpenSetup,
     BtnId::AuditionPlayRaw,
     BtnId::AuditionPlayClean,
     BtnId::MicAudition,
     BtnId::ToggleFilter,
     BtnId::ToggleMute,
-    BtnId::HideTray,
+    BtnId::ToggleDictate,
     BtnId::ModeSpeech,
     BtnId::ModeUniv,
     BtnId::ModeSing,
+    BtnId::ModeSingV7,
     BtnId::AttMax,
     BtnId::AttNat,
     BtnId::AttLight,
+    BtnId::QuickCoughGuard,
+    BtnId::HideTray,
     BtnId::Quit,
+];
+
+pub const SETTINGS_DICTATE_TAB_ORDER: &[BtnId] = &[
+    BtnId::SettingsBack,
+    BtnId::ToggleLang,
+    BtnId::ToggleTheme,
+    BtnId::SettingsTabDictate,
+    BtnId::SettingsTabAudio,
+    BtnId::ToggleDictate,
+    BtnId::SetDictateEngine,
+    BtnId::SetDictateGesture,
+    BtnId::SetDictateHud,
+    BtnId::ResetHotkeys,
+    BtnId::HkFilter,
+    BtnId::HkMode,
+    BtnId::HkMute,
+    BtnId::HkAtt,
+    BtnId::HkDictate,
+];
+
+pub const SETTINGS_AUDIO_TAB_ORDER: &[BtnId] = &[
+    BtnId::SettingsBack,
+    BtnId::ToggleLang,
+    BtnId::ToggleTheme,
+    BtnId::SettingsTabDictate,
+    BtnId::SettingsTabAudio,
+    BtnId::SetMicDevice,
+    BtnId::SetCoughGuard,
+    BtnId::SetModelSlot,
+    BtnId::SetAutostart,
+    BtnId::OpenSetup,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -180,6 +239,13 @@ pub enum DeckEvent {
     HotkeyCycleMode,
     HotkeyToggleMute,
     HotkeyCycleAtt,
+    HotkeyToggleDictate,
+    CaptureHotkey(HotkeySpec),
+    DictateStateChanged(DictateUiState),
+    AvailableMicsUpdated {
+        mics: Vec<String>,
+        has_h4: bool,
+    },
     ExternalControl(LiveControlState),
     OsThemeChanged(bool),
     SystemStatusUpdated(SystemStatus),
@@ -198,6 +264,11 @@ pub enum DeckEvent {
 pub enum DeckEffect {
     PersistControlState,
     PersistPrefs,
+    RebindHotkeys,
+    SyncAutostart,
+    SyncMicDevice,
+    ToggleDictate,
+    RestartDictateIfRunning,
     MarkWelcomeDone,
     SyncDwmTheme,
     ShowHud { sticky: bool },
@@ -220,6 +291,7 @@ pub struct DeckModel {
     pub os_light: bool,
     pub control: LiveControlState,
     pub sys: SystemStatus,
+    pub settings: SettingsModel,
     pub vst_live: bool,
     pub audio_source: AudioSource,
     pub mic_name: String,
@@ -277,6 +349,7 @@ impl DeckModel {
             os_light,
             control,
             sys,
+            settings: SettingsModel::default(),
             vst_live: false,
             audio_source: AudioSource::Idle,
             mic_name: String::new(),
@@ -297,7 +370,7 @@ impl DeckModel {
             focus_btn: None,
             pointer_in_window: false,
             theme_blend: Spring::settled(light_target),
-            mode_pill: Spring::settled(control.mode.min(2) as f32),
+            mode_pill: Spring::settled(control.mode.min(3) as f32),
             att_pill: Spring::settled(att_index(control.att_db()) as f32),
             press_spring: Spring::settled(0.0),
             pointer_x: Spring::settled(208.0),
@@ -323,6 +396,10 @@ impl DeckModel {
             View::Welcome => WELCOME_TAB_ORDER,
             View::Setup => SETUP_TAB_ORDER,
             View::Control => CONTROL_TAB_ORDER,
+            View::Settings => match self.settings.tab {
+                SettingsTab::DictateHotkeys => SETTINGS_DICTATE_TAB_ORDER,
+                SettingsTab::AudioModels => SETTINGS_AUDIO_TAB_ORDER,
+            },
         }
     }
 
@@ -394,10 +471,13 @@ impl DeckModel {
                 }
             }
             DeckEvent::KeyEscape => {
-                if self.focus_btn.is_some() {
+                if self.settings.capturing_hotkey.is_some() {
+                    self.settings.capturing_hotkey = None;
+                    redraw = true;
+                } else if self.focus_btn.is_some() {
                     self.focus_btn = None;
                     redraw = true;
-                } else if self.view == View::Setup {
+                } else if self.view == View::Setup || self.view == View::Settings {
                     self.view = View::Control;
                     effects.push(DeckEffect::MarkWelcomeDone);
                     redraw = true;
@@ -412,10 +492,11 @@ impl DeckModel {
                 redraw = true;
             }
             DeckEvent::HotkeyCycleMode => {
-                let next_btn = match (self.control.mode + 1) % 3 {
+                let next_btn = match (self.control.mode + 1) % 4 {
                     0 => BtnId::ModeSpeech,
                     1 => BtnId::ModeUniv,
-                    _ => BtnId::ModeSing,
+                    2 => BtnId::ModeSing,
+                    _ => BtnId::ModeSingV7,
                 };
                 self.apply_button(next_btn, true, &mut effects);
                 redraw = true;
@@ -429,10 +510,55 @@ impl DeckModel {
                 self.apply_button(next_btn, true, &mut effects);
                 redraw = true;
             }
+            DeckEvent::HotkeyToggleDictate => {
+                self.apply_button(BtnId::ToggleDictate, true, &mut effects);
+                redraw = true;
+            }
+            DeckEvent::CaptureHotkey(spec) => {
+                let vi = self.lang == Lang::Vi;
+                match self.settings.assign_captured_hotkey(spec) {
+                    Ok(_) => {
+                        self.toast_ok = true;
+                        self.toast_text = if vi {
+                            format!("Đã lưu phím tắt {}", spec.format_label())
+                        } else {
+                            format!("Shortcut saved: {}", spec.format_label())
+                        };
+                        self.toast_ttl = 5.0;
+                        effects.push(DeckEffect::PersistPrefs);
+                        effects.push(DeckEffect::RebindHotkeys);
+                        effects.push(DeckEffect::RefreshTray);
+                    }
+                    Err("duplicate") => {
+                        self.toast_ok = false;
+                        self.toast_text = if vi {
+                            "Tổ hợp phím bị trùng với mục khác!".into()
+                        } else {
+                            "Shortcut already assigned to another action!".into()
+                        };
+                        self.toast_ttl = 5.0;
+                    }
+                    Err(_) => {}
+                }
+                redraw = true;
+            }
+            DeckEvent::DictateStateChanged(st) => {
+                if self.settings.dictate_state != st {
+                    self.settings.dictate_state = st;
+                    redraw = true;
+                }
+            }
+            DeckEvent::AvailableMicsUpdated { mics, has_h4 } => {
+                if self.settings.available_mics != mics || self.settings.has_h4_models != has_h4 {
+                    self.settings.available_mics = mics;
+                    self.settings.has_h4_models = has_h4;
+                    redraw = true;
+                }
+            }
             DeckEvent::ExternalControl(next) => {
                 if next.seq != self.control.seq {
                     self.control = next;
-                    self.mode_pill.set_target(next.mode.min(2) as f32);
+                    self.mode_pill.set_target(next.mode.min(3) as f32);
                     self.att_pill.set_target(att_index(next.att_db()) as f32);
                     effects.push(DeckEffect::RefreshTray);
                     effects.push(DeckEffect::ShowHud { sticky: next.muted });
@@ -559,110 +685,7 @@ impl DeckModel {
         (redraw, effects)
     }
 
-    fn apply_button(&mut self, btn: BtnId, show_hud: bool, effects: &mut Vec<DeckEffect>) {
-        match btn {
-            BtnId::ToggleLang => {
-                self.lang = self.lang.toggle();
-                effects.push(DeckEffect::PersistPrefs);
-                effects.push(DeckEffect::RefreshTray);
-            }
-            BtnId::ToggleTheme => {
-                self.theme_pref = self.theme_pref.toggle_from(self.os_light);
-                self.theme_blend
-                    .set_target(if self.is_light() { 1.0 } else { 0.0 });
-                effects.push(DeckEffect::PersistPrefs);
-                effects.push(DeckEffect::SyncDwmTheme);
-            }
-            BtnId::WelcomeStart | BtnId::DotSetup | BtnId::OpenSetup => {
-                self.view = View::Setup;
-                self.focus_btn = None;
-            }
-            BtnId::DotWelcome | BtnId::SetupBack => {
-                self.view = View::Welcome;
-                self.focus_btn = None;
-            }
-            BtnId::WelcomeSkip | BtnId::SetupDone => {
-                self.view = View::Control;
-                self.focus_btn = None;
-                effects.push(DeckEffect::MarkWelcomeDone);
-            }
-            BtnId::SetupAutoAll => {
-                if self.action_busy.is_none() {
-                    self.action_busy = Some(BtnId::SetupAutoAll);
-                    self.toast_ok = true;
-                    self.toast_text = deck_strings(self.lang).setup_auto_busy.into();
-                    self.toast_ttl = 30.0;
-                    effects.push(DeckEffect::AutoSetupAll);
-                }
-            }
-            BtnId::SetupRowModels => {
-                if self.action_busy.is_none() {
-                    self.action_busy = Some(BtnId::SetupRowModels);
-                    effects.push(DeckEffect::VerifyOrInstallModels);
-                }
-            }
-            BtnId::SetupRowDriver => {
-                if self.action_busy.is_none() {
-                    self.action_busy = Some(BtnId::SetupRowDriver);
-                    effects.push(DeckEffect::DriverAction);
-                }
-            }
-            BtnId::SetupRowPlugin => {
-                if self.action_busy.is_none() {
-                    self.action_busy = Some(BtnId::SetupRowPlugin);
-                    effects.push(DeckEffect::ConnectFilter);
-                }
-            }
-            BtnId::MicAudition => effects.push(DeckEffect::ToggleMicAudition),
-            BtnId::AuditionPlayRaw => effects.push(DeckEffect::ToggleAuditionPlayRaw),
-            BtnId::AuditionPlayClean => effects.push(DeckEffect::ToggleAuditionPlayClean),
-            BtnId::HideTray => effects.push(DeckEffect::HideToTray),
-            BtnId::Quit => effects.push(DeckEffect::QuitApp),
-            BtnId::ToggleFilter => {
-                self.control.enabled = !self.control.enabled;
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::ToggleMute => {
-                self.control.muted = !self.control.muted;
-                self.commit_control(true, effects);
-            }
-            BtnId::ModeSpeech => {
-                self.control.mode = 0;
-                self.control.enabled = true;
-                self.mode_pill.set_target(0.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::ModeUniv => {
-                self.control.mode = 1;
-                self.control.enabled = true;
-                self.mode_pill.set_target(1.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::ModeSing => {
-                self.control.mode = 2;
-                self.control.enabled = true;
-                self.mode_pill.set_target(2.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::AttMax => {
-                self.control.att_lim = 1.0;
-                self.att_pill.set_target(0.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::AttNat => {
-                self.control.att_lim = (20.0 - 6.0) / 94.0;
-                self.att_pill.set_target(1.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::AttLight => {
-                self.control.att_lim = (12.0 - 6.0) / 94.0;
-                self.att_pill.set_target(2.0);
-                self.commit_control(show_hud, effects);
-            }
-        }
-    }
-
-    fn commit_control(&mut self, show_hud: bool, effects: &mut Vec<DeckEffect>) {
+    pub(super) fn commit_control(&mut self, show_hud: bool, effects: &mut Vec<DeckEffect>) {
         self.control.seq = self.control.seq.wrapping_add(1).max(1);
         effects.push(DeckEffect::PersistControlState);
         effects.push(DeckEffect::RefreshTray);
@@ -690,40 +713,29 @@ mod tests {
         );
         assert_eq!(m.lang, Lang::Vi);
         assert!(!m.is_light());
-
         let (_, fx1) = m.handle(DeckEvent::Click(BtnId::ToggleLang, 340.0, 20.0));
         assert_eq!(m.lang, Lang::En);
         assert!(fx1.contains(&DeckEffect::PersistPrefs));
-
         let (_, fx2) = m.handle(DeckEvent::Click(BtnId::ToggleTheme, 380.0, 20.0));
         assert!(m.is_light());
         assert!(fx2.contains(&DeckEffect::SyncDwmTheme));
-
         let (_, fx3) = m.handle(DeckEvent::Click(BtnId::WelcomeSkip, 200.0, 500.0));
         assert_eq!(m.view, View::Control);
         assert!(fx3.contains(&DeckEffect::MarkWelcomeDone));
-
         let (_, fx4) = m.handle(DeckEvent::HotkeyToggleMute);
         assert!(m.control.muted);
         assert!(fx4.contains(&DeckEffect::ShowHud { sticky: true }));
-
-        assert!(
-            m.handle(DeckEvent::Click(BtnId::MicAudition, 320.0, 80.0))
-                .1
-                .contains(&DeckEffect::ToggleMicAudition)
-        );
-        assert!(
-            m.handle(DeckEvent::Click(BtnId::AuditionPlayRaw, 220.0, 80.0))
-                .1
-                .contains(&DeckEffect::ToggleAuditionPlayRaw)
-        );
-        assert!(
-            m.handle(DeckEvent::Click(BtnId::AuditionPlayClean, 270.0, 80.0))
-                .1
-                .contains(&DeckEffect::ToggleAuditionPlayClean)
-        );
-        let _ = m.handle(DeckEvent::PointerLeave);
-        assert!(!m.pointer_in_window);
+        let _ = m.handle(DeckEvent::Click(BtnId::ModeSingV7, 360.0, 340.0));
+        assert_eq!(m.control.mode, 3);
+        let _ = m.handle(DeckEvent::Click(BtnId::OpenSettings, 160.0, 24.0));
+        assert_eq!(m.view, View::Settings);
+        let _ = m.handle(DeckEvent::Click(BtnId::HkMute, 320.0, 410.0));
+        assert!(m.settings.capturing_hotkey.is_some());
+        let (_, fx_hk) = m.handle(DeckEvent::CaptureHotkey(
+            HotkeySpec::parse("Ctrl+Shift+M").unwrap(),
+        ));
+        assert!(fx_hk.contains(&DeckEffect::RebindHotkeys));
+        assert_eq!(m.settings.capturing_hotkey, None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$SourceDir = $PSScriptRoot,
+    [string]$SourceDir = '',
     [string]$EqApoDir = 'C:\Program Files\EqualizerAPO',
     [string]$ObsVstDir = 'C:\Program Files\VSTPlugins',
     [string]$AppInstallDir = '',
@@ -19,6 +19,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($SourceDir)) {
+    $SourceDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $PSScriptRoot
+    } elseif (-not [string]::IsNullOrWhiteSpace($MyInvocation.MyCommand.Path)) {
+        Split-Path -Parent $MyInvocation.MyCommand.Path
+    } else {
+        (Get-Location).Path
+    }
+}
 
 # Pinned upstream DeepFilterNet3-LL (MIT / Apache-2.0) hashes from tools/models.json
 $DfnArchiveUrl = 'https://raw.githubusercontent.com/Rikorose/DeepFilterNet/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/models/DeepFilterNet3_ll_onnx.tar.gz'
@@ -228,6 +237,29 @@ foreach ($extra in 'install_vst.ps1', 'auto_eqapo_mic.ps1', 'Install-AudioGuard-
         }
     }
 }
+# Link local Bai 18 Dictate engine (audioguard.exe + assets/vi) & optional H4 Beta weights if present on host
+foreach ($candRoot in @((Join-Path $SourceDir '..'), $SourceDir, (Join-Path $binDir '..\..'))) {
+    try {
+        $fullRoot = (Resolve-Path -LiteralPath $candRoot -ErrorAction Stop).Path
+        if ((Test-Path -LiteralPath (Join-Path $fullRoot 'dist\cpu\audioguard.exe')) -and
+            (Test-Path -LiteralPath (Join-Path $fullRoot 'assets\vi\tokens.txt'))) {
+            [System.IO.File]::WriteAllText((Join-Path $AppInstallDir 'dictate_root.txt'), $fullRoot, $Utf8NoBom)
+            Write-Host "[OK] Linked Bai 18 Dictate engine (F8) -> $fullRoot" -ForegroundColor Green
+            $h4Src = Join-Path $fullRoot 'runs\phase41\kaggle_out\extracted\P41_H4_sp80_paired\folded_onnx_ep_final'
+            if ((Test-Path -LiteralPath (Join-Path $h4Src 'enc.onnx')) -and
+                (Test-Path -LiteralPath (Join-Path $h4Src 'erb_dec.onnx')) -and
+                (Test-Path -LiteralPath (Join-Path $h4Src 'df_dec.onnx'))) {
+                $appH4 = Join-Path $AppInstallDir 'll_h4'
+                New-Item -ItemType Directory -Force -Path $appH4 | Out-Null
+                foreach ($m in 'enc.onnx', 'erb_dec.onnx', 'df_dec.onnx') {
+                    Copy-Item -LiteralPath (Join-Path $h4Src $m) -Destination (Join-Path $appH4 $m) -Force
+                }
+                Write-Host "[OK] Installed optional H4 Beta weights -> $appH4" -ForegroundColor Green
+            }
+            break
+        }
+    } catch {}
+}
 Write-Host "[OK] Installed AudioGuard Desktop -> $deckTarget" -ForegroundColor Green
 
 # 2. Initialize cross-session IPC folder (C:\Users\Public\AudioGuard) + grant LOCAL SERVICE access for audiodg.exe
@@ -276,6 +308,16 @@ if (-not $ObsOnly) {
         New-Item -ItemType Directory -Force -Path $eqCfgDir | Out-Null
 
         $installedDll = Copy-VstBundle $binDir $modelDir $eqVstDir
+        $appH4Dir = Join-Path $AppInstallDir 'll_h4'
+        if ((Test-Path -LiteralPath (Join-Path $appH4Dir 'enc.onnx')) -and
+            (Test-Path -LiteralPath (Join-Path $appH4Dir 'erb_dec.onnx')) -and
+            (Test-Path -LiteralPath (Join-Path $appH4Dir 'df_dec.onnx'))) {
+            $eqH4 = Join-Path $eqVstDir 'll_h4'
+            New-Item -ItemType Directory -Force -Path $eqH4 | Out-Null
+            foreach ($m in 'enc.onnx', 'erb_dec.onnx', 'df_dec.onnx') {
+                Copy-Item -LiteralPath (Join-Path $appH4Dir $m) -Destination (Join-Path $eqH4 $m) -Force
+            }
+        }
         # Ensure audiodg.exe (NT AUTHORITY\LOCAL SERVICE / Users) always has Read+Execute on DLL & ONNX weights
         try {
             & icacls.exe $eqVstDir /grant '*S-1-5-19:(OI)(CI)RX' '*S-1-5-32-545:(OI)(CI)RX' /Q 2>$null | Out-Null
@@ -353,7 +395,8 @@ Write-Host "  OBS / DAW VST2      : $(if ($obsInstalled) { "Installed ($ObsVstDi
 Write-Host ""
 Write-Host "  Live Streamer Hotkeys (work mid-call / in-game, 10 ms click-free crossfade):"
 Write-Host "    Ctrl+Alt+N  : Toggle Denoiser ON / BYPASS"
-Write-Host "    Ctrl+Alt+S  : Cycle Mode (Speech -> Universal -> Singing v6)"
+Write-Host "    Ctrl+Alt+S  : Cycle Mode (Speech -> Universal -> Singing v6 -> Singing v7)"
 Write-Host "    Ctrl+Alt+M  : Streamer Mic MUTE (pins red corner HUD)"
 Write-Host "    Ctrl+Alt+A  : Cycle Strength (Max 100 dB -> Natural 20 dB -> Light 12 dB)"
+Write-Host "    Ctrl+Alt+D  : Toggle Voice-to-Keyboard Dictation (F8)"
 Write-Host ""

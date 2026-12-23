@@ -2,10 +2,13 @@
 
 use super::brand::{NekoPose, draw_neko_mark, natural_blink_envelope};
 use super::color::{Palette, Rgb};
+use super::controls::{paint_feature_bar, paint_segmented_row};
 use super::deck_onboarding::{
     paint_audition_bar, paint_setup, paint_utility_header, paint_welcome,
 };
 use super::i18n::deck_strings;
+use super::settings_state::{DictateUiState, format_live_telemetry_sub, short_mic_name};
+use super::settings_view::paint_settings;
 use super::state::{AudioSource, AuditionUi, BtnId, DeckModel, View, att_index};
 use super::surface::{RectI, Surface};
 use super::svg::{self, Icon};
@@ -14,7 +17,7 @@ use super::wave::{WaveVisualMode, draw_siri_ribbon};
 pub use super::hud_view::{HUD_H, HUD_W, paint_hud};
 
 pub const BASE_W: i32 = 420;
-pub const BASE_H: i32 = 564;
+pub const BASE_H: i32 = 604;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextStyle {
@@ -86,6 +89,7 @@ pub fn paint_deck(
         View::Welcome => paint_welcome(m, surf, txt, hits, dpi, &pal),
         View::Setup => paint_setup(m, surf, txt, hits, dpi, &pal),
         View::Control => paint_control(m, surf, txt, hits, dpi, &pal),
+        View::Settings => paint_settings(m, surf, txt, hits, dpi, &pal),
     }
     let s = dpi as f32 / 96.0;
     let rip_col = if m.control.muted {
@@ -113,7 +117,8 @@ fn paint_control(
 
     paint_utility_header(m, surf, txt, hits, w, dpi, pal);
 
-    let setup_r = RectI::new(pad, sc(14), pad + sc(136), sc(42));
+    let setup_w = if !m.sys.all_ready() { sc(126) } else { sc(92) };
+    let setup_r = RectI::new(pad, sc(14), pad + setup_w, sc(42));
     hits.push(HitTarget {
         id: BtnId::OpenSetup,
         rect: setup_r,
@@ -142,9 +147,9 @@ fn paint_control(
         svg::draw_icon(
             surf,
             Icon::Sliders,
-            setup_r.left as f32 + 12.0 * s,
+            setup_r.left as f32 + 11.0 * s,
             (setup_r.top + setup_r.bottom) as f32 * 0.5,
-            13.5 * s,
+            13.0 * s,
             1.65 * s,
             if hov { pal.ink_primary } else { pal.ink_muted },
             0.9,
@@ -152,7 +157,7 @@ fn paint_control(
         txt.draw_text(
             str_t.setup_link,
             RectI::new(
-                setup_r.left + sc(24),
+                setup_r.left + sc(22),
                 setup_r.top,
                 setup_r.right,
                 setup_r.bottom,
@@ -166,6 +171,51 @@ fn paint_control(
     if m.focus_btn == Some(BtnId::OpenSetup) {
         draw_focus_ring(surf, setup_r, 8.0 * s, s, pal);
     }
+
+    // Settings gear link right next to Setup
+    let set_r = RectI::new(
+        setup_r.right + sc(6),
+        sc(14),
+        setup_r.right + sc(94),
+        sc(42),
+    );
+    hits.push(HitTarget {
+        id: BtnId::OpenSettings,
+        rect: set_r,
+    });
+    let hov_set = m.hover_btn == Some(BtnId::OpenSettings);
+    if hov_set {
+        surf.round_rect(set_r, 8.0 * s, Some((pal.bg_hover, 0.85)), None);
+    }
+    if m.focus_btn == Some(BtnId::OpenSettings) {
+        draw_focus_ring(surf, set_r, 8.0 * s, s, pal);
+    }
+    svg::draw_icon(
+        surf,
+        Icon::Settings,
+        set_r.left as f32 + 12.0 * s,
+        (set_r.top + set_r.bottom) as f32 * 0.5,
+        13.5 * s,
+        1.65 * s,
+        if hov_set {
+            pal.ink_primary
+        } else {
+            pal.ink_muted
+        },
+        0.9,
+    );
+    txt.draw_text(
+        str_t.settings_link,
+        RectI::new(set_r.left + sc(24), set_r.top, set_r.right, set_r.bottom),
+        TextStyle::Micro,
+        if hov_set {
+            pal.ink_primary
+        } else {
+            pal.ink_muted
+        },
+        TextAlign::Left,
+        false,
+    );
 
     // Elevated Studio Acoustic Bay housing SiriWave-9 Volumetric Ribbon
     let stage_r = RectI::new(pad, sc(54), w - pad, sc(212));
@@ -334,7 +384,16 @@ fn paint_control(
                 };
                 (str_t.status_paused, pal.warn_ink, sub)
             } else {
-                let sub = format_live_telemetry_sub(m, str_t);
+                let sub = format_live_telemetry_sub(
+                    m.audio_source,
+                    &m.mic_name,
+                    m.in_db,
+                    m.out_db,
+                    m.reduction_db,
+                    m.proc_ms,
+                    m.lang,
+                    str_t,
+                );
                 (str_t.status_active, pal.ink_primary, sub)
             }
         }
@@ -367,8 +426,8 @@ fn paint_control(
     );
 
     // Primary Action Triad on ONE horizontal baseline
-    let act_top = sc(228);
-    let act_h = sc(66);
+    let act_top = sc(224);
+    let act_h = sc(64);
     let gap = sc(10);
     let btn_w = (w - pad * 2 - gap * 2) / 3;
     let r_filt = RectI::new(pad, act_top, pad + btn_w, act_top + act_h);
@@ -378,7 +437,8 @@ fn paint_control(
         r_filt.right + gap + btn_w,
         act_top + act_h,
     );
-    let r_hide = RectI::new(r_mute.right + gap, act_top, w - pad, act_top + act_h);
+    let r_dict = RectI::new(r_mute.right + gap, act_top, w - pad, act_top + act_h);
+    let dic_on = m.settings.dictate_state == DictateUiState::Running;
 
     let triad = [
         (
@@ -406,15 +466,19 @@ fn paint_control(
             } else {
                 str_t.act_mute
             },
-            !m.control.muted && m.control.enabled,
+            !m.control.muted && m.control.enabled && !dic_on,
             m.control.muted,
         ),
         (
-            BtnId::HideTray,
-            r_hide,
-            Icon::Minus,
-            str_t.act_hide_tray,
-            false,
+            BtnId::ToggleDictate,
+            r_dict,
+            Icon::Keyboard,
+            if dic_on {
+                str_t.act_dictate_on
+            } else {
+                str_t.act_dictate_off
+            },
+            dic_on,
             false,
         ),
     ];
@@ -532,18 +596,19 @@ fn paint_control(
         surf,
         txt,
         hits,
-        sc(314),
+        sc(304),
         pad,
         w,
         dpi,
         pal,
         str_t.sec_mode,
         m.mode_pill.value,
-        m.control.mode.min(2) as usize,
-        [
+        m.control.mode.min(3) as usize,
+        &[
             (BtnId::ModeSpeech, str_t.mode_voice),
             (BtnId::ModeUniv, str_t.mode_balanced),
             (BtnId::ModeSing, str_t.mode_singing),
+            (BtnId::ModeSingV7, str_t.mode_singing_v7),
         ],
     );
 
@@ -552,7 +617,7 @@ fn paint_control(
         surf,
         txt,
         hits,
-        sc(412),
+        sc(394),
         pad,
         w,
         dpi,
@@ -560,14 +625,16 @@ fn paint_control(
         str_t.sec_cut,
         m.att_pill.value,
         att_index(m.control.att_db()),
-        [
+        &[
             (BtnId::AttMax, str_t.cut_max),
             (BtnId::AttNat, str_t.cut_natural),
             (BtnId::AttLight, str_t.cut_light),
         ],
     );
 
-    let foot_y = h - sc(44);
+    paint_feature_bar(m, surf, txt, hits, pad, w, dpi, pal, vi, dic_on);
+
+    let foot_y = h - sc(42);
     let hint = if !m.toast_text.is_empty() {
         m.toast_text.as_str()
     } else {
@@ -579,19 +646,40 @@ fn paint_control(
             Some(BtnId::AuditionPlayClean) => str_t.hint_play_clean,
             Some(BtnId::ToggleFilter) => str_t.hint_filter,
             Some(BtnId::ToggleMute) => str_t.hint_mute,
+            Some(BtnId::ToggleDictate) => str_t.hint_dictate,
+            Some(BtnId::QuickCoughGuard) => str_t.hint_cough_guard,
             Some(BtnId::HideTray) => str_t.hint_hide,
-            Some(BtnId::ModeSpeech | BtnId::ModeUniv | BtnId::ModeSing) => str_t.hint_mode,
+            Some(BtnId::ModeSpeech | BtnId::ModeUniv | BtnId::ModeSing | BtnId::ModeSingV7) => {
+                str_t.hint_mode
+            }
             Some(BtnId::AttMax | BtnId::AttNat | BtnId::AttLight) => str_t.hint_cut,
             Some(BtnId::OpenSetup) => str_t.hint_setup,
+            Some(BtnId::OpenSettings) => str_t.hint_settings,
             _ => str_t.hint_default,
         }
     };
 
-    let quit_r = RectI::new(w - pad - sc(54), foot_y, w - pad, foot_y + sc(30));
+    let quit_r = RectI::new(w - pad - sc(50), foot_y, w - pad, foot_y + sc(30));
+    let hide_r = RectI::new(
+        quit_r.left - sc(64),
+        foot_y,
+        quit_r.left - sc(4),
+        foot_y + sc(30),
+    );
+    hits.push(HitTarget {
+        id: BtnId::HideTray,
+        rect: hide_r,
+    });
     hits.push(HitTarget {
         id: BtnId::Quit,
         rect: quit_r,
     });
+    if m.hover_btn == Some(BtnId::HideTray) {
+        surf.round_rect(hide_r, 7.0 * s, Some((pal.bg_hover, 0.9)), None);
+    }
+    if m.focus_btn == Some(BtnId::HideTray) {
+        draw_focus_ring(surf, hide_r, 7.0 * s, s, pal);
+    }
     if m.hover_btn == Some(BtnId::Quit) {
         surf.round_rect(quit_r, 7.0 * s, Some((pal.danger_soft, 0.9)), None);
     }
@@ -601,10 +689,22 @@ fn paint_control(
 
     txt.draw_text(
         hint,
-        RectI::new(pad, foot_y, quit_r.left - sc(8), foot_y + sc(30)),
+        RectI::new(pad, foot_y, hide_r.left - sc(6), foot_y + sc(30)),
         TextStyle::Micro,
         pal.ink_muted,
         TextAlign::Left,
+        false,
+    );
+    txt.draw_text(
+        str_t.act_hide_tray,
+        hide_r,
+        TextStyle::MicroBold,
+        if m.hover_btn == Some(BtnId::HideTray) {
+            pal.ink_primary
+        } else {
+            pal.ink_muted
+        },
+        TextAlign::Center,
         false,
     );
     txt.draw_text(
@@ -619,163 +719,4 @@ fn paint_control(
         TextAlign::Center,
         false,
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_segmented_row(
-    m: &DeckModel,
-    surf: &mut Surface<'_>,
-    txt: &mut dyn TextSink,
-    hits: &mut Vec<HitTarget>,
-    top_y: i32,
-    pad: i32,
-    w: i32,
-    dpi: u32,
-    pal: &Palette,
-    section_label: &str,
-    spring_pos: f32,
-    active_idx: usize,
-    items: [(BtnId, &str); 3],
-) {
-    let s = dpi as f32 / 96.0;
-    let sc = |v: i32| scale_px(v, dpi);
-
-    txt.draw_text(
-        section_label,
-        RectI::new(pad + sc(2), top_y, w - pad, top_y + sc(22)),
-        TextStyle::LabelSm,
-        pal.ink_secondary,
-        TextAlign::Left,
-        false,
-    );
-
-    let track_r = RectI::new(pad, top_y + sc(26), w - pad, top_y + sc(74));
-    surf.round_rect(
-        track_r,
-        13.0 * s,
-        Some((pal.bg_track, 1.0)),
-        Some((pal.border_subtle, 1.0 * s, 0.85)),
-    );
-
-    let inset = sc(4);
-    let inner_w = track_r.width() - inset * 2;
-    let seg_w = inner_w as f32 / 3.0;
-    let thumb_left = track_r.left as f32 + inset as f32 + spring_pos.clamp(0.0, 2.0) * seg_w;
-    let thumb_r = RectI::new(
-        thumb_left.round() as i32,
-        track_r.top + inset,
-        (thumb_left + seg_w).round() as i32,
-        track_r.bottom - inset,
-    );
-    surf.elevated_pill(
-        thumb_r,
-        9.5 * s,
-        pal.bg_selected,
-        Some((pal.border_strong, 0.7)),
-        pal,
-        5.0 * s,
-        s,
-    );
-
-    for (idx, (id, label)) in items.into_iter().enumerate() {
-        let sx0 = track_r.left + inset + (idx as f32 * seg_w).round() as i32;
-        let sx1 = track_r.left + inset + ((idx + 1) as f32 * seg_w).round() as i32;
-        let seg_r = RectI::new(sx0, track_r.top + inset, sx1, track_r.bottom - inset);
-        hits.push(HitTarget { id, rect: seg_r });
-
-        let hov = m.hover_btn == Some(id);
-        if hov && idx != active_idx {
-            surf.round_rect(seg_r, 9.0 * s, Some((pal.bg_hover, 0.48)), None);
-        }
-        if m.focus_btn == Some(id) {
-            draw_focus_ring(surf, seg_r, 9.5 * s, s, pal);
-        }
-        let col = if idx == active_idx || hov {
-            pal.ink_primary
-        } else {
-            pal.ink_secondary
-        };
-        txt.draw_text(
-            label,
-            seg_r,
-            TextStyle::Control,
-            col,
-            TextAlign::Center,
-            false,
-        );
-    }
-}
-
-fn short_mic_name(raw: &str) -> String {
-    let mut s = raw.trim();
-    for prefix in [
-        "Microphone Array (",
-        "Microphone (",
-        "Headset Microphone (",
-        "Micro (",
-    ] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest.trim_end_matches(')').trim();
-            break;
-        }
-    }
-    // `WAVEINCAPSW` truncates at 31 UTF-16 chars (e.g. "Realtek(R) Au"), normalize cleanly
-    let clean = if s.ends_with(" Au") || s.ends_with(" Aud") || s.ends_with(" Audi") {
-        let base = s.rsplit_once(' ').map_or(s, |(h, _)| h);
-        format!("{base} Audio")
-    } else {
-        s.to_string()
-    };
-    if clean.chars().count() <= 22 {
-        clean
-    } else {
-        let mut out: String = clean.chars().take(21).collect();
-        out.push('…');
-        out
-    }
-}
-
-fn format_live_telemetry_sub(m: &DeckModel, str_t: super::i18n::DeckStrings) -> String {
-    let vi = m.lang == super::i18n::Lang::Vi;
-    match m.audio_source {
-        AudioSource::VstLive => {
-            if m.in_db > -68.0 {
-                if vi {
-                    format!("VST trực tiếp · Vào {:.0} → Ra {:.0} dB", m.in_db, m.out_db)
-                } else {
-                    format!("Live VST · In {:.0} → Out {:.0} dB", m.in_db, m.out_db)
-                }
-            } else {
-                str_t.sub_active_live.to_string()
-            }
-        }
-        AudioSource::LocalMic => {
-            let name = if m.mic_name.is_empty() {
-                if vi {
-                    "Micro mặc định"
-                } else {
-                    "Default mic"
-                }
-                .to_string()
-            } else {
-                short_mic_name(&m.mic_name)
-            };
-            if m.proc_ms > 0.05 {
-                if vi {
-                    format!(
-                        "{name} · Giảm {:.0} dB · {:.1} ms",
-                        m.reduction_db, m.proc_ms
-                    )
-                } else {
-                    format!(
-                        "{name} · Cut {:.0} dB · {:.1} ms",
-                        m.reduction_db, m.proc_ms
-                    )
-                }
-            } else {
-                format!("{name} · {:.0} dBFS", m.in_db)
-            }
-        }
-        AudioSource::Idle => str_t.sub_active_wait.to_string(),
-    }
 }

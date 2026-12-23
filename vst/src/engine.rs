@@ -4,10 +4,13 @@
 
 use crate::dfn3_ll::{Dfn3Engine, ShieldMode};
 use crate::ipc::{LiveControlState, LiveTelemetry, default_ipc_dir, now_unix_ms};
+pub use crate::model_paths::{
+    MODEL_SLOT_H4_BETA, MODEL_SLOT_STOCK, discover_models_dir, discover_models_dir_for_slot,
+};
 use audio_core::{Frame, HOP, RATE, pcm};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -128,80 +131,14 @@ impl StreamResampler {
     }
 }
 
-fn has_ll_models(dir: &Path) -> bool {
-    dir.join("enc.onnx").is_file()
-        && dir.join("erb_dec.onnx").is_file()
-        && dir.join("df_dec.onnx").is_file()
-}
-
-#[cfg(windows)]
-fn current_module_dir() -> Option<PathBuf> {
-    use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        GetModuleFileNameW, GetModuleHandleExW,
-    };
-    let mut hmod = std::ptr::null_mut();
-    let addr = current_module_dir as *const u16;
-    let ok = unsafe {
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            addr,
-            &mut hmod,
-        )
-    };
-    if ok == 0 || hmod.is_null() {
-        return None;
-    }
-    let mut buf = [0u16; 1024];
-    let len = unsafe { GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if len == 0 || len >= buf.len() {
-        return None;
-    }
-    let os = std::ffi::OsString::from(String::from_utf16_lossy(&buf[..len]));
-    PathBuf::from(os).parent().map(Path::to_path_buf)
-}
-
-#[cfg(not(windows))]
-fn current_module_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()?
-        .parent()
-        .map(Path::to_path_buf)
-}
-
-/// Locate the `ll/` ONNX model folder safely even inside `audiodg.exe` (`C:\Windows\System32`).
-pub fn discover_models_dir() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(env_dir) = std::env::var("AUDIOGUARD_MODELS_DIR") {
-        let p = PathBuf::from(env_dir);
-        candidates.push(p.clone());
-        candidates.push(p.join("ll"));
-    }
-    if let Some(dll_dir) = current_module_dir() {
-        candidates.push(dll_dir.join("ll"));
-        candidates.push(dll_dir.join("audioguard_ll"));
-        candidates.push(dll_dir.join("assets").join("ll"));
-        if let Some(p1) = dll_dir.parent() {
-            candidates.push(p1.join("ll"));
-            candidates.push(p1.join("assets").join("ll"));
-            if let Some(p2) = p1.parent() {
-                candidates.push(p2.join("assets").join("ll"));
-            }
-        }
-    }
-    if let Ok(prog_data) = std::env::var("ProgramData") {
-        candidates.push(PathBuf::from(prog_data).join("AudioGuard").join("ll"));
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("assets").join("ll"));
-        candidates.push(cwd.join("ll"));
-    }
-    candidates.into_iter().find(|p| has_ll_models(p))
-}
-
 /// Shared lock-free atomic bridge between the real-time audio thread and the IPC watcher thread.
 struct SharedBridge {
     params: [AtomicU32; NUM_PARAMS],
+    cough_guard: AtomicBool,
+    audition_bypass: AtomicBool,
+    model_slot: AtomicU8,
+    pending_engine: Mutex<Option<Box<Dfn3Engine>>>,
+    retired_engine: Mutex<Option<Box<Dfn3Engine>>>,
     sample_rate_hz: AtomicU32,
     in_peak_bits: AtomicU32,
     out_peak_bits: AtomicU32,
@@ -214,12 +151,17 @@ impl SharedBridge {
     fn new(has_models: bool) -> Self {
         Self {
             params: [
-                AtomicU32::new(1.0f32.to_bits()), // Enable = On
-                AtomicU32::new(0.5f32.to_bits()), // Mode = Universal (v4.1)
-                AtomicU32::new(1.0f32.to_bits()), // Mix = 100%
-                AtomicU32::new(1.0f32.to_bits()), // AttLim = 100 dB (Max)
-                AtomicU32::new(0.0f32.to_bits()), // Mute = Off
+                AtomicU32::new(1.0f32.to_bits()),  // Enable = On
+                AtomicU32::new(0.35f32.to_bits()), // Mode = Universal (v4.1)
+                AtomicU32::new(1.0f32.to_bits()),  // Mix = 100%
+                AtomicU32::new(1.0f32.to_bits()),  // AttLim = 100 dB (Max)
+                AtomicU32::new(0.0f32.to_bits()),  // Mute = Off
             ],
+            cough_guard: AtomicBool::new(true),
+            audition_bypass: AtomicBool::new(false),
+            model_slot: AtomicU8::new(MODEL_SLOT_STOCK),
+            pending_engine: Mutex::new(None),
+            retired_engine: Mutex::new(None),
             sample_rate_hz: AtomicU32::new(RATE as u32),
             in_peak_bits: AtomicU32::new(0.0f32.to_bits()),
             out_peak_bits: AtomicU32::new(0.0f32.to_bits()),
@@ -241,6 +183,11 @@ impl SharedBridge {
             if st.muted { 1.0f32 } else { 0.0f32 }.to_bits(),
             Ordering::Release,
         );
+        self.cough_guard.store(st.cough_guard, Ordering::Release);
+        self.audition_bypass
+            .store(st.audition_bypass, Ordering::Release);
+        self.model_slot
+            .store(st.model_slot.min(MODEL_SLOT_H4_BETA), Ordering::Release);
     }
 
     fn get_param(&self, idx: usize) -> f32 {
@@ -277,7 +224,11 @@ pub struct VstProcessor {
 
 impl VstProcessor {
     pub fn new() -> Self {
-        let engine = discover_models_dir().and_then(|dir| Dfn3Engine::load(&dir).ok());
+        let ipc_dir = default_ipc_dir();
+        let wanted_slot =
+            LiveControlState::read_from(&ipc_dir).map_or(MODEL_SLOT_STOCK, |st| st.model_slot);
+        let dir = discover_models_dir_for_slot(wanted_slot, None).or_else(discover_models_dir);
+        let engine = dir.and_then(|d| Dfn3Engine::load(&d).ok());
         Self::with_engine(engine)
     }
 
@@ -321,19 +272,39 @@ impl VstProcessor {
         self.shared.stop.store(false, Ordering::Release);
         let shared = Arc::clone(&self.shared);
         let ipc_dir = default_ipc_dir();
-        let initial_seq = LiveControlState::read_from(&ipc_dir).map_or(0, |s| s.seq);
+        let initial_st = LiveControlState::read_from(&ipc_dir);
+        let initial_seq = initial_st.map_or(0, |s| s.seq);
+        let initial_slot = initial_st.map_or(MODEL_SLOT_STOCK, |s| s.model_slot);
         if let Ok(handle) = thread::Builder::new()
             .name("audioguard-vst-ipc".into())
             .spawn(move || {
                 let mut last_seq = initial_seq;
+                let mut loaded_slot = initial_slot;
                 let mut last_tick = shared.audio_frames_tick.load(Ordering::Relaxed);
                 let mut telem_counter = 0u32;
                 while !shared.stop.load(Ordering::Acquire) {
+                    // Drop any engine retired by the audio thread off the RT path.
+                    if let Ok(mut ret) = shared.retired_engine.try_lock() {
+                        let _ = ret.take();
+                    }
                     if let Some(st) = LiveControlState::read_from(&ipc_dir)
                         && st.seq != last_seq
                     {
                         last_seq = st.seq;
                         shared.apply_live_control(st);
+                        let want_slot = st.model_slot.min(MODEL_SLOT_H4_BETA);
+                        if want_slot != loaded_slot {
+                            let dir = discover_models_dir_for_slot(want_slot, None)
+                                .or_else(discover_models_dir);
+                            if let Some(d) = dir
+                                && let Ok(new_eng) = Dfn3Engine::load(&d)
+                                && let Ok(mut pend) = shared.pending_engine.lock()
+                            {
+                                *pend = Some(new_eng);
+                                loaded_slot = want_slot;
+                                shared.has_models.store(true, Ordering::Release);
+                            }
+                        }
                     }
                     telem_counter = telem_counter.wrapping_add(1);
                     if telem_counter.is_multiple_of(2) {
@@ -445,31 +416,27 @@ impl VstProcessor {
         self.program
     }
 
+    pub fn set_cough_guard(&self, enabled: bool) {
+        self.shared.cough_guard.store(enabled, Ordering::Release);
+    }
+
+    pub fn set_audition_bypass(&self, bypass: bool) {
+        self.shared.audition_bypass.store(bypass, Ordering::Release);
+    }
+
     pub fn set_program(&mut self, idx: usize) {
-        self.program = idx.min(2);
-        match self.program {
-            0 => {
-                self.set_param(PARAM_ENABLED, 1.0);
-                self.set_param(PARAM_MODE, 0.5);
-                self.set_param(PARAM_MIX, 1.0);
-                self.set_param(PARAM_ATTEN_LIM, 1.0);
-                self.set_param(PARAM_MUTE, 0.0);
-            }
-            1 => {
-                self.set_param(PARAM_ENABLED, 1.0);
-                self.set_param(PARAM_MODE, 0.0);
-                self.set_param(PARAM_MIX, 1.0);
-                self.set_param(PARAM_ATTEN_LIM, 1.0);
-                self.set_param(PARAM_MUTE, 0.0);
-            }
-            _ => {
-                self.set_param(PARAM_ENABLED, 1.0);
-                self.set_param(PARAM_MODE, 1.0);
-                self.set_param(PARAM_MIX, 1.0);
-                self.set_param(PARAM_ATTEN_LIM, 1.0);
-                self.set_param(PARAM_MUTE, 0.0);
-            }
-        }
+        self.program = idx.min(3);
+        let mode_val = match self.program {
+            0 => 0.35, // Universal (v4.1)
+            1 => 0.0,  // Speech (DFN3-LL)
+            2 => 0.70, // Singing (v6 SST)
+            _ => 1.0,  // Singing Max (v7 MR-TSRC)
+        };
+        self.set_param(PARAM_ENABLED, 1.0);
+        self.set_param(PARAM_MODE, mode_val);
+        self.set_param(PARAM_MIX, 1.0);
+        self.set_param(PARAM_ATTEN_LIM, 1.0);
+        self.set_param(PARAM_MUTE, 0.0);
     }
 
     pub fn program_name(idx: usize) -> &'static str {
@@ -477,6 +444,7 @@ impl VstProcessor {
             0 => "Universal (v4.1)",
             1 => "Speech (DFN3-LL)",
             2 => "Singing (v6 SST)",
+            3 => "Singing Max (v7)",
             _ => "",
         }
     }
@@ -557,6 +525,16 @@ impl VstProcessor {
         if n == 0 {
             return;
         }
+        // Lock-free hot-swap if watcher thread loaded a new model slot (never drops on RT thread!)
+        if let Ok(mut pend) = self.shared.pending_engine.try_lock()
+            && let Some(new_eng) = pend.take()
+        {
+            let old = self.engine.replace(new_eng);
+            if let Ok(mut ret) = self.shared.retired_engine.try_lock() {
+                *ret = old;
+            }
+        }
+
         let target_muted = self.get_param(PARAM_MUTE) >= 0.5;
         let mute_target = if target_muted { 0.0f32 } else { 1.0f32 };
 
@@ -599,8 +577,10 @@ impl VstProcessor {
             self.seen_ch1_nonzero = true;
         }
 
-        let enabled = self.get_param(PARAM_ENABLED) >= 0.5;
+        let enabled = self.get_param(PARAM_ENABLED) >= 0.5
+            && !self.shared.audition_bypass.load(Ordering::Acquire);
         let filter_target = if enabled { 1.0f32 } else { 0.0f32 };
+        let cough_guard = self.shared.cough_guard.load(Ordering::Acquire);
         let mode = ShieldMode::from_param(self.get_param(PARAM_MODE));
         let user_mix = self.get_param(PARAM_MIX);
         let att_lim_db = 6.0 + self.get_param(PARAM_ATTEN_LIM) * 94.0;
@@ -660,7 +640,7 @@ impl VstProcessor {
                 // Smoothly step filter_mix over ~2 hops (20 ms) when toggling Enable <-> Bypass
                 self.filter_mix = step_towards(self.filter_mix, filter_target, 0.5);
                 let eff_mix = user_mix * self.filter_mix;
-                let y = eng.process_hop(&hop, mode, eff_mix, att_lim_db);
+                let y = eng.process_hop_ext(&hop, mode, eff_mix, att_lim_db, cough_guard);
                 if native_48k {
                     for s in y {
                         self.out_fifo.push(s);

@@ -193,7 +193,7 @@ unsafe extern "C" fn dispatcher_fn(
                 1
             }
             EFF_GET_PROGRAM_NAME_INDEXED => {
-                if (0..3).contains(&index) {
+                if (0..4).contains(&index) {
                     unsafe { write_cstr(ptr_arg, VstProcessor::program_name(index as usize), 24) };
                     1
                 } else {
@@ -353,7 +353,7 @@ fn create_effect() -> *mut AEffect {
         process: process_accum_fn,
         set_parameter: set_parameter_fn,
         get_parameter: get_parameter_fn,
-        num_programs: 3,
+        num_programs: 4,
         num_params: NUM_PARAMS as i32,
         num_inputs: 2,
         num_outputs: 2,
@@ -378,4 +378,52 @@ fn create_effect() -> *mut AEffect {
 #[unsafe(no_mangle)]
 pub extern "C" fn VSTPluginMain(_audio_master: AudioMasterCallback) -> *mut AEffect {
     catch_unwind(create_effect).unwrap_or(ptr::null_mut())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CStr;
+
+    #[test]
+    fn vst2_exposes_all_four_indexed_program_names() {
+        let eff = VSTPluginMain(None);
+        assert!(!eff.is_null());
+        unsafe {
+            assert_eq!((*eff).num_programs, 4);
+            let disp = (*eff).dispatcher;
+            for (idx, expected) in [
+                (0, "Universal (v4.1)"),
+                (1, "Speech (DFN3-LL)"),
+                (2, "Singing (v6 SST)"),
+                (3, "Singing Max (v7)"),
+            ] {
+                let mut buf = [0u8; 32];
+                let ok = disp(
+                    eff,
+                    EFF_GET_PROGRAM_NAME_INDEXED,
+                    idx,
+                    0,
+                    buf.as_mut_ptr() as *mut c_void,
+                    0.0,
+                );
+                assert_eq!(ok, 1, "preset {idx} must succeed");
+                let name = CStr::from_ptr(buf.as_ptr() as *const i8).to_str().unwrap();
+                assert_eq!(name, expected);
+            }
+            let mut oob = [0u8; 32];
+            assert_eq!(
+                disp(
+                    eff,
+                    EFF_GET_PROGRAM_NAME_INDEXED,
+                    4,
+                    0,
+                    oob.as_mut_ptr() as *mut c_void,
+                    0.0
+                ),
+                0
+            );
+            disp(eff, EFF_CLOSE, 0, 0, ptr::null_mut(), 0.0);
+        }
+    }
 }

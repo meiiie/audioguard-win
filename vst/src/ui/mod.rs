@@ -8,11 +8,14 @@
 
 pub mod brand;
 pub mod color;
+pub mod controls;
 pub mod deck_onboarding;
 pub mod deck_view;
 pub mod hud_view;
 pub mod i18n;
 pub mod physics;
+pub mod settings_state;
+pub mod settings_view;
 pub mod setup_state;
 pub mod setup_view;
 pub mod state;
