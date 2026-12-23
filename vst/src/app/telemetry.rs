@@ -244,6 +244,10 @@ pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
         model.wave.noise_amp = 0.42;
         model.meter.step_gr(18.4, true, false, 0.033, false);
     }
+    apply_demo_p47_and_settings(model, &has);
+}
+
+fn apply_demo_p47_and_settings(model: &mut DeckModel, has: &impl Fn(&str) -> bool) {
     if has("--demo-p47-voicelock") {
         model.vst_live = true;
         model.control.model_slot = MODEL_SLOT_P47_C1;
@@ -256,6 +260,7 @@ pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
         model.settings.has_p47_c1 = true;
         model.settings.has_p47_b1 = true;
         model.settings.has_voiceprint = true;
+        model.settings.has_campp = true;
         model.wave.voice_amp = 0.76;
         model.wave.noise_amp = 0.36;
         model.meter.step_gr(22.6, false, false, 0.033, false);
@@ -282,6 +287,7 @@ pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
         model.settings.has_p47_c1 = true;
         model.settings.has_p47_b1 = true;
         model.settings.has_voiceprint = true;
+        model.settings.has_campp = true;
         model.control.model_slot = MODEL_SLOT_P47_C1;
         model.settings.prefs.model_slot = MODEL_SLOT_P47_C1;
         model.control.strict_gate = true;

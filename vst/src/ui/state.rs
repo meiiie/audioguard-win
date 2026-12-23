@@ -267,32 +267,26 @@ impl DeckModel {
                 has_p47_c1,
                 has_p47_b1,
                 has_voiceprint,
+                has_campp,
             } => {
                 let changed = self.settings.available_mics != mics
                     || self.settings.has_h4_models != has_h4
                     || self.settings.has_p47_c1 != has_p47_c1
                     || self.settings.has_p47_b1 != has_p47_b1
-                    || self.settings.has_voiceprint != has_voiceprint;
+                    || self.settings.has_voiceprint != has_voiceprint
+                    || self.settings.has_campp != has_campp;
                 self.settings.available_mics = mics;
                 self.settings.has_h4_models = has_h4;
                 self.settings.has_p47_c1 = has_p47_c1;
                 self.settings.has_p47_b1 = has_p47_b1;
                 self.settings.has_voiceprint = has_voiceprint;
+                self.settings.has_campp = has_campp;
                 return changed;
             }
             DeckEvent::VoiceEnrollFinished { ok, voiced_hops } => {
                 self.handle_voice_enroll_finished(ok, voiced_hops, effects);
             }
-            DeckEvent::ExternalControl(next) => {
-                if next.seq == self.control.seq {
-                    return false;
-                }
-                self.control = next;
-                self.mode_pill.set_target(next.mode.min(3) as f32);
-                self.att_pill.set_target(att_index(next.att_db()) as f32);
-                effects.push(DeckEffect::RefreshTray);
-                effects.push(DeckEffect::ShowHud { sticky: next.muted });
-            }
+            DeckEvent::ExternalControl(next) => return self.apply_external_control(next, effects),
             DeckEvent::OsThemeChanged(os_light) => {
                 if self.os_light == os_light {
                     return false;
@@ -330,6 +324,35 @@ impl DeckModel {
             }
             _ => return false,
         }
+        true
+    }
+
+    fn apply_external_control(
+        &mut self,
+        next: LiveControlState,
+        effects: &mut Vec<DeckEffect>,
+    ) -> bool {
+        if next.seq == self.control.seq {
+            return false;
+        }
+        let prev = self.control;
+        let ui_changed = prev.enabled != next.enabled
+            || prev.muted != next.muted
+            || prev.mode != next.mode
+            || (prev.mix - next.mix).abs() > 1e-4
+            || (prev.att_lim - next.att_lim).abs() > 1e-4
+            || prev.cough_guard != next.cough_guard
+            || prev.strict_gate != next.strict_gate
+            || prev.voice_lock != next.voice_lock
+            || prev.model_slot != next.model_slot;
+        self.control = next;
+        if !ui_changed {
+            return false;
+        }
+        self.mode_pill.set_target(next.mode.min(3) as f32);
+        self.att_pill.set_target(att_index(next.att_db()) as f32);
+        effects.push(DeckEffect::RefreshTray);
+        effects.push(DeckEffect::ShowHud { sticky: next.muted });
         true
     }
 

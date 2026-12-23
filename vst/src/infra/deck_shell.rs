@@ -17,6 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetTimer, ShowWindow, WM_APP,
 };
 
+use super::campp_sidecar::CamppSidecar;
 use super::dictate_mgr::{DictateManager, DictateStatus};
 use super::eqapo::enumerate_input_mics;
 use super::hotkeys::{
@@ -118,6 +119,7 @@ pub fn build_initial_model(
     control.audition_bypass = false;
     let inv = probe_model_inventory(Some(app_dir));
     let has_vp = read_voiceprint(ipc_dir).is_some();
+    let has_campp = CamppSidecar::is_available(app_dir);
     let mut model = DeckModel::new(view, lang, theme_pref, os_light, control, sys);
     model.settings.prefs = prefs;
     model.settings.available_mics = enumerate_input_mics();
@@ -125,6 +127,7 @@ pub fn build_initial_model(
     model.settings.has_p47_c1 = inv.has_p47_c1;
     model.settings.has_p47_b1 = inv.has_p47_b1;
     model.settings.has_voiceprint = has_vp;
+    model.settings.has_campp = has_campp;
     let mut dictate = DictateManager::new(app_dir.to_path_buf());
     model.settings.dictate_state = map_dictate_status(dictate.status());
     apply_demo_flags(&mut model, args);
@@ -315,12 +318,17 @@ impl DeckShell {
             let mics = enumerate_input_mics();
             let inv = probe_model_inventory(Some(&self.app_dir));
             let has_vp = read_voiceprint(&self.ipc_dir).is_some();
+            let has_campp = self.live_mic.as_ref().map_or_else(
+                || CamppSidecar::is_available(&self.app_dir),
+                |m| m.snapshot().has_campp,
+            );
             self.dispatch(DeckEvent::AvailableMicsUpdated {
                 mics,
                 has_h4: inv.has_h4,
                 has_p47_c1: inv.has_p47_c1,
                 has_p47_b1: inv.has_p47_b1,
                 has_voiceprint: has_vp,
+                has_campp,
             });
         }
         if let Some(out) = self
@@ -354,8 +362,15 @@ impl DeckShell {
             && telem.is_none()
             && self.model.view == View::Control
             && !self.model.control.muted;
+        let want_sidecar = !self.demo_live
+            && telem.is_some()
+            && self.model.control.enabled
+            && !self.model.control.muted
+            && self.model.control.voice_lock
+            && self.model.settings.has_campp
+            && self.model.settings.has_voiceprint;
         if let Some(ref mic) = self.live_mic {
-            mic.set_capture_desired(want_local);
+            mic.set_capture_mode(want_local || want_sidecar, want_sidecar && !want_local);
         }
         let (frame, mic_name) = sample_live_frame(
             dt,

@@ -11,50 +11,20 @@ use std::time::{Duration, Instant};
 
 use audio_core::{Frame, HOP};
 
+pub use super::audition::{
+    AuditionState, CMD_ENROLL_VOICE, CMD_NONE, CMD_PLAY_CLEAN, CMD_PLAY_RAW, CMD_RECORD, CMD_STOP,
+};
 use super::audition::{
     AuditionTake, play_pcm_blocking, record_and_enroll_voice, record_audition_take,
     smooth_spectrum_step,
 };
 use crate::domain::{LiveControlState, MODEL_SLOT_STOCK, ShieldMode};
 use crate::dsp::{DenoiserBackend, HopOptions, SPECTRUM_BANDS, compute_37_bands, rms_db};
+use crate::infra::campp_sidecar::{CamppRollingScorer, CamppSidecar, load_campp_embedding};
 use crate::infra::eqapo::{query_default_mic_name, resolve_wavein_device_id};
 use crate::infra::ipc_store::read_voiceprint;
 use crate::infra::model_paths::{load_backend_for_slot, probe_model_inventory};
 use crate::infra::win_audio_io::WaveInSession;
-
-pub const CMD_NONE: u8 = 0;
-pub const CMD_RECORD: u8 = 1;
-pub const CMD_PLAY_RAW: u8 = 2;
-pub const CMD_PLAY_CLEAN: u8 = 3;
-pub const CMD_STOP: u8 = 4;
-pub const CMD_ENROLL_VOICE: u8 = 5;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum AuditionState {
-    Idle,
-    Recording {
-        elapsed_s: f32,
-        max_s: f32,
-    },
-    EnrollingVoice {
-        elapsed_s: f32,
-        max_s: f32,
-    },
-    Ready {
-        duration_s: f32,
-        cut_db: f32,
-    },
-    PlayingRaw {
-        progress: f32,
-        duration_s: f32,
-        cut_db: f32,
-    },
-    PlayingClean {
-        progress: f32,
-        duration_s: f32,
-        cut_db: f32,
-    },
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnrollOutcome {
@@ -72,6 +42,7 @@ pub struct LiveMicSnapshot {
     pub has_p47_c1: bool,
     pub has_p47_b1: bool,
     pub has_voiceprint: bool,
+    pub has_campp: bool,
     pub in_peak: f32,
     pub out_peak: f32,
     pub in_db: f32,
@@ -85,6 +56,21 @@ pub struct LiveMicSnapshot {
     pub audition: AuditionState,
 }
 
+impl LiveMicSnapshot {
+    fn clear_meters(&mut self) {
+        self.mic_active = false;
+        self.in_peak = 0.0;
+        self.out_peak = 0.0;
+        self.in_db = -72.0;
+        self.out_db = -72.0;
+        self.reduction_db = 0.0;
+        self.cough_active = false;
+        self.limiter_active = false;
+        self.voice_lock_active = false;
+        self.bands = [0.0; SPECTRUM_BANDS];
+    }
+}
+
 impl Default for LiveMicSnapshot {
     fn default() -> Self {
         Self {
@@ -96,6 +82,7 @@ impl Default for LiveMicSnapshot {
             has_p47_c1: false,
             has_p47_b1: false,
             has_voiceprint: false,
+            has_campp: false,
             in_peak: 0.0,
             out_peak: 0.0,
             in_db: -72.0,
@@ -114,6 +101,7 @@ impl Default for LiveMicSnapshot {
 struct SharedState {
     stop: AtomicBool,
     want_capture: AtomicBool,
+    sidecar_only: AtomicBool,
     audition_cmd: AtomicU8,
     control: Mutex<LiveControlState>,
     mic_device: Mutex<String>,
@@ -151,6 +139,7 @@ impl LiveMicMonitor {
         let shared = Arc::new(SharedState {
             stop: AtomicBool::new(false),
             want_capture: AtomicBool::new(false),
+            sidecar_only: AtomicBool::new(false),
             audition_cmd: AtomicU8::new(CMD_NONE),
             control: Mutex::new(initial_control),
             mic_device: Mutex::new(initial_mic),
@@ -174,7 +163,10 @@ impl LiveMicMonitor {
         }
     }
 
-    pub fn set_capture_desired(&self, active: bool) {
+    pub fn set_capture_mode(&self, active: bool, sidecar_only: bool) {
+        self.shared
+            .sidecar_only
+            .store(sidecar_only, Ordering::Relaxed);
         self.shared.want_capture.store(active, Ordering::Relaxed);
     }
 
@@ -185,26 +177,24 @@ impl LiveMicMonitor {
     }
 
     pub fn toggle_record(&self) {
-        let cur = self.snapshot().audition;
-        let cmd = if matches!(
-            cur,
+        let stop = matches!(
+            self.snapshot().audition,
             AuditionState::Recording { .. } | AuditionState::EnrollingVoice { .. }
-        ) {
-            CMD_STOP
-        } else {
-            CMD_RECORD
-        };
-        self.shared.audition_cmd.store(cmd, Ordering::Release);
+        );
+        self.shared
+            .audition_cmd
+            .store(if stop { CMD_STOP } else { CMD_RECORD }, Ordering::Release);
     }
 
     pub fn start_enroll_voice(&self) {
-        let cur = self.snapshot().audition;
-        let cmd = if matches!(cur, AuditionState::EnrollingVoice { .. }) {
-            CMD_STOP
-        } else {
-            CMD_ENROLL_VOICE
-        };
-        self.shared.audition_cmd.store(cmd, Ordering::Release);
+        let stop = matches!(
+            self.snapshot().audition,
+            AuditionState::EnrollingVoice { .. }
+        );
+        self.shared.audition_cmd.store(
+            if stop { CMD_STOP } else { CMD_ENROLL_VOICE },
+            Ordering::Release,
+        );
     }
 
     pub fn take_enroll_outcome(&self) -> Option<EnrollOutcome> {
@@ -216,23 +206,19 @@ impl LiveMicMonitor {
     }
 
     pub fn toggle_play_raw(&self) {
-        let cur = self.snapshot().audition;
-        let cmd = if matches!(cur, AuditionState::PlayingRaw { .. }) {
-            CMD_STOP
-        } else {
-            CMD_PLAY_RAW
-        };
-        self.shared.audition_cmd.store(cmd, Ordering::Release);
+        let stop = matches!(self.snapshot().audition, AuditionState::PlayingRaw { .. });
+        self.shared.audition_cmd.store(
+            if stop { CMD_STOP } else { CMD_PLAY_RAW },
+            Ordering::Release,
+        );
     }
 
     pub fn toggle_play_clean(&self) {
-        let cur = self.snapshot().audition;
-        let cmd = if matches!(cur, AuditionState::PlayingClean { .. }) {
-            CMD_STOP
-        } else {
-            CMD_PLAY_CLEAN
-        };
-        self.shared.audition_cmd.store(cmd, Ordering::Release);
+        let stop = matches!(self.snapshot().audition, AuditionState::PlayingClean { .. });
+        self.shared.audition_cmd.store(
+            if stop { CMD_STOP } else { CMD_PLAY_CLEAN },
+            Ordering::Release,
+        );
     }
 
     pub fn snapshot(&self) -> LiveMicSnapshot {
@@ -258,6 +244,9 @@ struct WorkerCtx {
     app_dir: PathBuf,
     ipc_dir: PathBuf,
     engine: Option<DenoiserBackend>,
+    campp: Option<CamppSidecar>,
+    campp_target: Option<Vec<f32>>,
+    campp_scorer: CamppRollingScorer,
     loaded_slot: u8,
     loaded_vp_seq: u8,
     session: Option<WaveInSession>,
@@ -296,6 +285,8 @@ impl WorkerCtx {
         if ctrl.vp_seq != self.loaded_vp_seq {
             self.loaded_vp_seq = ctrl.vp_seq;
             let vp = read_voiceprint(&self.ipc_dir);
+            self.campp_target = load_campp_embedding(&self.ipc_dir);
+            self.campp_scorer.reset();
             if let Some(eng) = self.engine.as_mut() {
                 eng.set_voiceprint(vp);
             }
@@ -316,15 +307,20 @@ impl WorkerCtx {
         self.session = None;
         if cmd == CMD_ENROLL_VOICE {
             let rec_ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
-            let res = record_and_enroll_voice(
+            let (res, campp_emb) = record_and_enroll_voice(
                 &self.ipc_dir,
                 want_mic,
                 rec_ctrl,
                 &shared.stop,
                 &shared.audition_cmd,
                 &shared.snap,
+                self.campp.as_ref(),
                 &mut self.smooth_bands,
             );
+            if campp_emb.is_some() {
+                self.campp_target = campp_emb;
+                self.campp_scorer.reset();
+            }
             let outcome = match res {
                 Some(vp) => {
                     if let Some(eng) = self.engine.as_mut() {
@@ -360,6 +356,8 @@ impl WorkerCtx {
                 &shared.snap,
                 &mut self.engine,
                 self.loaded_slot,
+                self.campp.as_ref(),
+                self.campp_target.as_deref(),
                 &mut self.smooth_bands,
             ) {
                 self.saved_take = Some(take);
@@ -373,7 +371,13 @@ impl WorkerCtx {
             let is_clean = cmd == CMD_PLAY_CLEAN;
             if is_clean {
                 let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
-                take.refresh_clean_if_stale(&mut self.engine, ctrl, self.loaded_slot);
+                take.refresh_clean_if_stale(
+                    &mut self.engine,
+                    ctrl,
+                    self.loaded_slot,
+                    self.campp.as_ref(),
+                    self.campp_target.as_deref(),
+                );
             }
             let buf = if is_clean {
                 &take.clean_pcm
@@ -404,8 +408,18 @@ impl WorkerCtx {
         }
     }
 
-    fn process_live_hop(&mut self, shared: &SharedState, fr: &Frame) {
+    fn process_live_hop(&mut self, shared: &SharedState, fr: &Frame, sidecar_only: bool) {
         let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
+        let campp_sim = self.campp_scorer.push_hop_48k(
+            fr,
+            self.campp.as_ref(),
+            self.campp_target.as_deref(),
+            &self.ipc_dir,
+            ctrl,
+        );
+        if sidecar_only {
+            return;
+        }
         let (in_pk, in_db) = rms_db(fr);
         let (out_fr, proc_ms, cough_active, limiter_active, voice_lock_active, rep_gr) =
             if ctrl.muted {
@@ -424,6 +438,7 @@ impl WorkerCtx {
                         cough_guard: ctrl.cough_guard,
                         strict_gate: ctrl.strict_gate,
                         voice_lock: ctrl.voice_lock,
+                        ext_voice_sim: campp_sim,
                     },
                 );
                 (
@@ -488,6 +503,8 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
         .as_ref()
         .map_or(MODEL_SLOT_STOCK, DenoiserBackend::slot);
     let inv = probe_model_inventory(Some(&app_dir));
+    let campp = CamppSidecar::try_load(&app_dir);
+    let campp_target = load_campp_embedding(&ipc_dir);
     if let Ok(mut g) = shared.snap.lock() {
         g.has_engine = engine.is_some();
         g.active_slot = loaded_slot;
@@ -495,11 +512,15 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
         g.has_p47_c1 = inv.has_p47_c1;
         g.has_p47_b1 = inv.has_p47_b1;
         g.has_voiceprint = init_vp.is_some();
+        g.has_campp = campp.is_some();
     }
     let mut ctx = WorkerCtx {
         app_dir,
         ipc_dir,
         engine,
+        campp,
+        campp_target,
+        campp_scorer: CamppRollingScorer::new(),
         loaded_slot,
         loaded_vp_seq: init_ctrl.vp_seq,
         session: None,
@@ -529,21 +550,13 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
             if ctx.session.take().is_some() {
                 ctx.smooth_bands = [0.0; SPECTRUM_BANDS];
                 if let Ok(mut g) = shared.snap.lock() {
-                    g.mic_active = false;
-                    g.in_peak = 0.0;
-                    g.out_peak = 0.0;
-                    g.in_db = -72.0;
-                    g.out_db = -72.0;
-                    g.reduction_db = 0.0;
-                    g.cough_active = false;
-                    g.limiter_active = false;
-                    g.voice_lock_active = false;
-                    g.bands = [0.0; SPECTRUM_BANDS];
+                    g.clear_meters();
                 }
             }
             thread::sleep(Duration::from_millis(35));
             continue;
         }
+        let sidecar_only = shared.sidecar_only.load(Ordering::Relaxed);
         if ctx.session.is_none() {
             ctx.session = WaveInSession::open(resolve_wavein_device_id(&want_mic));
             ctx.open_mic_name = want_mic.clone();
@@ -554,7 +567,7 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
                 thread::sleep(Duration::from_millis(350));
                 continue;
             }
-            if let Ok(mut g) = shared.snap.lock() {
+            if !sidecar_only && let Ok(mut g) = shared.snap.lock() {
                 g.mic_active = true;
                 g.mic_name = if want_mic.trim().is_empty() {
                     query_default_mic_name().unwrap_or_default()
@@ -564,7 +577,7 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
             }
         }
         if let Some(fr) = ctx.session.as_mut().and_then(WaveInSession::poll_hop) {
-            ctx.process_live_hop(&shared, &fr);
+            ctx.process_live_hop(&shared, &fr, sidecar_only);
         } else {
             thread::sleep(Duration::from_millis(4));
         }

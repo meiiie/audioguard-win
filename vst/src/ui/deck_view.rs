@@ -342,7 +342,7 @@ fn paint_action_triad(
             } else {
                 str_t.act_mute
             },
-            !m.control.muted && m.control.enabled && !dic_on,
+            false,
             m.control.muted,
         ),
         (

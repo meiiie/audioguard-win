@@ -350,6 +350,9 @@ impl VstProcessor {
         let cough_guard = self.shared.cough_guard.load(Ordering::Acquire);
         let strict_gate = self.shared.strict_gate.load(Ordering::Acquire);
         let voice_lock = self.shared.voice_lock.load(Ordering::Acquire);
+        let ext_voice_sim = LiveControlState::unpack_ext_voice_sim(
+            self.shared.ext_voice_sim_q8.load(Ordering::Acquire),
+        );
         let mode = ShieldMode::from_param(self.get_param(PARAM_MODE));
         let user_mix = self.get_param(PARAM_MIX);
         let att_lim_db = 6.0 + self.get_param(PARAM_ATTEN_LIM) * 94.0;
@@ -367,6 +370,7 @@ impl VstProcessor {
                         cough_guard,
                         strict_gate,
                         voice_lock,
+                        ext_voice_sim,
                     },
                 );
                 Self::update_max(&self.shared.gr_db_bits, rep.gr_db);

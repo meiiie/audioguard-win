@@ -2,6 +2,7 @@
 //!
 //! All Win32 FFI, Registry, Filesystem IPC, WinMM audio I/O, and VST2 C-ABI bindings live here.
 
+pub mod campp_sidecar;
 pub mod deck_shell;
 pub mod dictate_mgr;
 pub mod eqapo;

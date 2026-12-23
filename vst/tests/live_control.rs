@@ -27,9 +27,12 @@ fn ipc_encode_decode_and_crc_rejects_corruption() {
         voice_lock: true,
         model_slot: 2,
         vp_seq: 7,
+        ext_voice_sim_q8: LiveControlState::pack_ext_voice_sim(Some(0.54)),
     };
     let mut bytes = st.encode();
-    assert_eq!(LiveControlState::decode(&bytes), Some(st));
+    let dec_st = LiveControlState::decode(&bytes).expect("valid control CRC32");
+    assert_eq!(dec_st, st);
+    assert!((dec_st.ext_voice_sim().expect("sim") - 0.54).abs() < 0.02);
     bytes[10] ^= 0x01;
     assert_eq!(LiveControlState::decode(&bytes), None);
 

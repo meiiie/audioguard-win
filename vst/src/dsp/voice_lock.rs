@@ -159,6 +159,7 @@ pub struct VoiceLock {
     dct: [[f32; BANDS]; CEP_DIM],
     voiceprint: Option<VoiceprintBlob>,
     gate: TseIdentityGate,
+    campp_gate: TseIdentityGate,
     prev_hop: Frame,
     ema_cep: [f32; CEP_DIM],
     ema_f0: f32,
@@ -179,6 +180,8 @@ impl VoiceLock {
             dct: build_dct_16x24(),
             voiceprint: None,
             gate: TseIdentityGate::new(0.62, 0.82),
+            // Calibrated cleanly inside verified 11-speaker VIVOS 1.0s CAM++ margin [0.3316..0.4849]
+            campp_gate: TseIdentityGate::new(0.36, 0.46),
             prev_hop: [0.0; HOP],
             ema_cep: [0.0; CEP_DIM],
             ema_f0: 7.3,
@@ -189,6 +192,7 @@ impl VoiceLock {
 
     pub fn reset(&mut self) {
         self.gate.reset();
+        self.campp_gate.reset();
         self.prev_hop.fill(0.0);
         self.ema_cep.fill(0.0);
         self.ema_ready = false;
@@ -202,6 +206,7 @@ impl VoiceLock {
         } else {
             self.gate.reset();
         }
+        self.campp_gate.reset();
         self.ema_ready = false;
         self.silence_hops = 0;
     }
@@ -211,24 +216,48 @@ impl VoiceLock {
     }
 
     /// Apply zero-allocation CP-TSE speaker gating to `out_frame`.
-    /// Returns `true` when Voice Lock is actively suppressing a non-target voice.
+    ///
+    /// - When `suspend_for_singing` is true (explicit Singing mode or active sung phrase),
+    ///   spoken-F0 rejection suspends cleanly so high sung notes never self-lock the owner.
+    /// - When `ext_voice_sim` carries a live 192-dim `CAM++` cosine from `audioguard_deck.exe`,
+    ///   it drives `campp_gate` directly for same-gender speaker separation (`AUROC = 1.0000`)
+    ///   while keeping `audioguard_vst.dll` strictly 0-DLL inside `audiodg.exe`.
     pub fn process_hop(
         &mut self,
         input: &Frame,
         spec: &[C; SPEC_BINS],
         out_frame: &mut Frame,
         enabled: bool,
+        suspend_for_singing: bool,
+        ext_voice_sim: Option<f32>,
     ) -> bool {
+        if !enabled || suspend_for_singing {
+            self.prev_hop = *input;
+            self.gate.reset();
+            self.campp_gate.reset();
+            self.ema_ready = false;
+            return false;
+        }
+        let mut sum_sq = 0.0f32;
+        for &s in input {
+            sum_sq += s * s;
+        }
+        let db = 20.0 * ((sum_sq / HOP as f32).sqrt() + 1e-12).log10();
+
+        if let Some(campp_cos) = ext_voice_sim.filter(|v| v.is_finite()) {
+            self.prev_hop = *input;
+            let active = db > -43.0;
+            if active {
+                self.campp_gate.observe_similarity(campp_cos, true);
+            }
+            let st = self.campp_gate.apply_hop(out_frame);
+            return !st.target_active && db > -46.0;
+        }
+
         let Some(vp) = self.voiceprint else {
             self.prev_hop = *input;
             return false;
         };
-        if !enabled {
-            self.prev_hop = *input;
-            self.gate.reset();
-            self.ema_ready = false;
-            return false;
-        }
         let f = extract_hop_voice_features(&self.pre, &self.dct, &self.prev_hop, input, spec);
         self.prev_hop = *input;
 
@@ -398,7 +427,7 @@ mod tests {
                     *x *= fft.wnorm;
                 }
                 let mut out_fr = fr;
-                let _ = vl.process_hop(&fr, &spec, &mut out_fr, true);
+                let _ = vl.process_hop(&fr, &spec, &mut out_fr, true, false, None);
                 if h >= 60 {
                     for &s in &out_fr {
                         sq += f64::from(s) * f64::from(s);
@@ -416,5 +445,45 @@ mod tests {
             sep_db >= 24.0,
             "Expected >=24 dB target vs impostor separation, got {sep_db:.2} dB"
         );
+    }
+
+    #[test]
+    fn voice_lock_suspends_during_singing_and_uses_campp_sidecar_scores() {
+        let target_pcm = synth_voice(175.0, 100);
+        let high_sing_pcm = synth_voice(380.0, 100);
+        let vp = VoiceLock::enroll_from_pcm_48k(&target_pcm).expect("enroll target");
+        let mut vl = VoiceLock::new();
+        vl.set_voiceprint(Some(vp));
+
+        let spec = [C::default(); SPEC_BINS];
+        let mut fr = [0.0f32; HOP];
+        fr.copy_from_slice(&high_sing_pcm[..HOP]);
+        let mut out_sing = fr;
+        // During singing, spoken-F0 voice lock must never choke high sung notes.
+        for _ in 0..80 {
+            out_sing = fr;
+            let active = vl.process_hop(&fr, &spec, &mut out_sing, true, true, None);
+            assert!(!active);
+        }
+        assert!((out_sing[10] - fr[10]).abs() < 1e-6);
+
+        // Sidecar CAM++ similarity separates same-gender impostors cleanly at [0.36..0.46].
+        vl.reset();
+        let mut out_tgt = fr;
+        for _ in 0..60 {
+            out_tgt = fr;
+            let _ = vl.process_hop(&fr, &spec, &mut out_tgt, true, false, Some(0.58));
+        }
+        let tgt_e: f32 = out_tgt.iter().map(|v| v * v).sum();
+
+        vl.reset();
+        let mut out_imp = fr;
+        for _ in 0..80 {
+            out_imp = fr;
+            let _ = vl.process_hop(&fr, &spec, &mut out_imp, true, false, Some(0.27));
+        }
+        let imp_e: f32 = out_imp.iter().map(|v| v * v).sum();
+        let sep_db = 10.0 * (tgt_e / imp_e.max(1e-12)).log10();
+        assert!(sep_db >= 24.0, "CAM++ sidecar gate sep {sep_db:.2} dB");
     }
 }

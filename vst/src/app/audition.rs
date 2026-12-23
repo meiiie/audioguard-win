@@ -13,17 +13,52 @@ use std::time::{Duration, Instant};
 
 use audio_core::HOP;
 
-use super::live_mic::{AuditionState, CMD_NONE, CMD_STOP, LiveMicSnapshot};
+use super::live_mic::LiveMicSnapshot;
 use crate::domain::{LiveControlState, ShieldMode, VoiceprintBlob};
 use crate::dsp::{
     DenoiserBackend, HopOptions, SPECTRUM_BANDS, VoiceLock, compute_37_bands, rms_db,
 };
+use crate::infra::campp_sidecar::{CamppSidecar, save_campp_embedding, score_audition_take_campp};
 use crate::infra::eqapo::resolve_wavein_device_id;
 use crate::infra::ipc_store::{AuditionBypassGuard, write_voiceprint};
 use crate::infra::win_audio_io::{
     HWaveOut, WHDR_DONE, WaveHdr, WaveInSession, default_wave_out_id, pcm_48k_mono, waveOutClose,
     waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite,
 };
+
+pub const CMD_NONE: u8 = 0;
+pub const CMD_RECORD: u8 = 1;
+pub const CMD_PLAY_RAW: u8 = 2;
+pub const CMD_PLAY_CLEAN: u8 = 3;
+pub const CMD_STOP: u8 = 4;
+pub const CMD_ENROLL_VOICE: u8 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AuditionState {
+    Idle,
+    Recording {
+        elapsed_s: f32,
+        max_s: f32,
+    },
+    EnrollingVoice {
+        elapsed_s: f32,
+        max_s: f32,
+    },
+    Ready {
+        duration_s: f32,
+        cut_db: f32,
+    },
+    PlayingRaw {
+        progress: f32,
+        duration_s: f32,
+        cut_db: f32,
+    },
+    PlayingClean {
+        progress: f32,
+        duration_s: f32,
+        cut_db: f32,
+    },
+}
 
 pub const AUDITION_MAX_HOPS: usize = 1_500; // 15.0 s @ 10 ms/hop (~1.44 MB RAM)
 pub const ENROLL_HOPS: usize = 500; // 5.0 s @ 10 ms/hop (strictly in RAM, zeroed after enroll)
@@ -55,6 +90,8 @@ impl AuditionTake {
         engine: &mut Option<DenoiserBackend>,
         ctrl: LiveControlState,
         loaded_slot: u8,
+        campp: Option<&CamppSidecar>,
+        campp_target: Option<&[f32]>,
     ) {
         if ctrl.mode == self.clean_mode
             && ctrl.att_lim.to_bits() == self.clean_att_bits
@@ -66,7 +103,7 @@ impl AuditionTake {
         {
             return;
         }
-        let (clean, cut_db) = render_clean_take(engine, &self.raw_pcm, ctrl);
+        let (clean, cut_db) = render_clean_take(engine, &self.raw_pcm, ctrl, campp, campp_target);
         self.clean_pcm = clean;
         self.clean_mode = ctrl.mode;
         self.clean_att_bits = ctrl.att_lim.to_bits();
@@ -83,6 +120,8 @@ pub fn render_clean_take(
     engine: &mut Option<DenoiserBackend>,
     raw_pcm: &[i16],
     ctrl: LiveControlState,
+    campp: Option<&CamppSidecar>,
+    campp_target: Option<&[f32]>,
 ) -> (Vec<i16>, f32) {
     let n_hops = raw_pcm.len() / HOP;
     if n_hops == 0 {
@@ -109,17 +148,27 @@ pub fn render_clean_take(
                 cough_guard: false,
                 strict_gate: false,
                 voice_lock: false,
+                ext_voice_sim: None,
             },
         );
     }
 
-    let opts = HopOptions {
+    let campp_scores = if ctrl.voice_lock
+        && let (Some(sc), Some(tgt)) = (campp, campp_target)
+    {
+        Some(score_audition_take_campp(raw_pcm, sc, tgt))
+    } else {
+        None
+    };
+
+    let base_opts = HopOptions {
         mode,
         mix: 1.0,
         att_lim_db: att_db,
         cough_guard: ctrl.cough_guard,
         strict_gate: ctrl.strict_gate,
         voice_lock: ctrl.voice_lock,
+        ext_voice_sim: None,
     };
     let mut clean = Vec::with_capacity(n_hops * HOP);
     let (mut in_e, mut out_e) = (0.0f64, 0.0f64);
@@ -129,6 +178,10 @@ pub fn render_clean_take(
             *dst = v;
             in_e += f64::from(v) * f64::from(v);
         }
+        let mut opts = base_opts;
+        opts.ext_voice_sim = campp_scores
+            .as_ref()
+            .and_then(|v| v.get(h).copied().flatten());
         let rep = eng.process_hop(&fr, opts);
         for &y in &rep.frame {
             out_e += f64::from(y) * f64::from(y);
@@ -151,6 +204,8 @@ pub fn record_audition_take(
     snap: &Mutex<LiveMicSnapshot>,
     engine: &mut Option<DenoiserBackend>,
     loaded_slot: u8,
+    campp: Option<&CamppSidecar>,
+    campp_target: Option<&[f32]>,
     smooth_bands: &mut [f32; SPECTRUM_BANDS],
 ) -> Option<AuditionTake> {
     let bypass_guard = AuditionBypassGuard::engage(ipc_dir, rec_ctrl);
@@ -198,7 +253,7 @@ pub fn record_audition_take(
     if hops < 30 || stop.load(Ordering::Relaxed) {
         return None;
     }
-    let (clean_pcm, cut_db) = render_clean_take(engine, &raw_pcm, rec_ctrl);
+    let (clean_pcm, cut_db) = render_clean_take(engine, &raw_pcm, rec_ctrl, campp, campp_target);
     Some(AuditionTake {
         raw_pcm,
         clean_pcm,
@@ -224,11 +279,14 @@ pub fn record_and_enroll_voice(
     stop: &AtomicBool,
     audition_cmd: &AtomicU8,
     snap: &Mutex<LiveMicSnapshot>,
+    campp: Option<&CamppSidecar>,
     smooth_bands: &mut [f32; SPECTRUM_BANDS],
-) -> Option<VoiceprintBlob> {
+) -> (Option<VoiceprintBlob>, Option<Vec<f32>>) {
     let bypass_guard = AuditionBypassGuard::engage(ipc_dir, rec_ctrl);
     thread::sleep(Duration::from_millis(55));
-    let mut cap = WaveInSession::open(resolve_wavein_device_id(want_mic))?;
+    let Some(mut cap) = WaveInSession::open(resolve_wavein_device_id(want_mic)) else {
+        return (None, None);
+    };
     let mut raw_f32 = Vec::with_capacity(ENROLL_HOPS * HOP);
     let mut hops = 0usize;
     let max_s = ENROLL_HOPS as f32 * 0.01;
@@ -266,16 +324,21 @@ pub fn record_and_enroll_voice(
 
     drop(cap);
     drop(bypass_guard);
-    let enrolled = if !stop.load(Ordering::Relaxed) {
-        VoiceLock::enroll_from_pcm_48k(&raw_f32)
+    let (enrolled, campp_emb) = if !stop.load(Ordering::Relaxed) {
+        let vp = VoiceLock::enroll_from_pcm_48k(&raw_f32);
+        let ce = campp.and_then(|sc| sc.extract_48k(&raw_f32));
+        (vp, ce)
     } else {
-        None
+        (None, None)
     };
     raw_f32.fill(0.0);
     if let Some(ref vp) = enrolled {
         let _ = write_voiceprint(vp, ipc_dir);
     }
-    enrolled
+    if let Some(ref ce) = campp_emb {
+        let _ = save_campp_embedding(ipc_dir, ce);
+    }
+    (enrolled, campp_emb)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -384,7 +447,8 @@ mod tests {
     fn render_clean_take_without_engine_returns_raw_and_zero_cut() {
         let raw = vec![1000i16; HOP * 4];
         let mut none_eng: Option<DenoiserBackend> = None;
-        let (out, cut) = render_clean_take(&mut none_eng, &raw, LiveControlState::default());
+        let (out, cut) =
+            render_clean_take(&mut none_eng, &raw, LiveControlState::default(), None, None);
         assert_eq!(out.len(), raw.len());
         assert_eq!(cut, 0.0);
     }

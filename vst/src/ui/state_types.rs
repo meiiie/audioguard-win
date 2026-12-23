@@ -256,6 +256,7 @@ pub enum DeckEvent {
         has_p47_c1: bool,
         has_p47_b1: bool,
         has_voiceprint: bool,
+        has_campp: bool,
     },
     VoiceEnrollFinished {
         ok: bool,

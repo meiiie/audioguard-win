@@ -12,6 +12,7 @@ pub mod kernels;
 pub mod onnx_pb;
 pub mod p47_engine;
 pub mod p47_heads;
+pub mod p47_spec;
 pub mod p47_worker;
 pub mod processor;
 pub mod resampler;

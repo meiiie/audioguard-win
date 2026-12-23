@@ -36,6 +36,7 @@ pub struct SettingsModel {
     pub has_p47_c1: bool,
     pub has_p47_b1: bool,
     pub has_voiceprint: bool,
+    pub has_campp: bool,
 }
 
 impl Default for SettingsModel {
@@ -50,6 +51,7 @@ impl Default for SettingsModel {
             has_p47_c1: false,
             has_p47_b1: false,
             has_voiceprint: false,
+            has_campp: false,
         }
     }
 }

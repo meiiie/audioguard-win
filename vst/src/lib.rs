@@ -153,6 +153,7 @@ mod tests {
             voice_lock: true,
             model_slot: 2,
             vp_seq: 3,
+            ext_voice_sim_q8: LiveControlState::pack_ext_voice_sim(Some(0.62)),
         };
         let dec = LiveControlState::decode(&st.encode()).expect("valid CRC32 payload");
         assert_eq!(dec, st);

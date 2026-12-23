@@ -36,6 +36,8 @@ pub struct LiveControlState {
     pub voice_lock: bool,
     pub model_slot: u8, // 0 = Stock DFN3-LL, 1 = P41_H4 Beta, 2 = P47_C1, 3 = P47_B1
     pub vp_seq: u8,     // Incremented when RAM-enrolled voiceprint updates on disk
+    /// Optional out-of-process 192-dim CAM++ cosine similarity packed in `1..=255` (`0` = none).
+    pub ext_voice_sim_q8: u8,
 }
 
 impl Default for LiveControlState {
@@ -53,11 +55,34 @@ impl Default for LiveControlState {
             voice_lock: false,
             model_slot: 0,
             vp_seq: 0,
+            ext_voice_sim_q8: 0,
         }
     }
 }
 
 impl LiveControlState {
+    pub fn pack_ext_voice_sim(sim: Option<f32>) -> u8 {
+        match sim {
+            Some(c) if c.is_finite() => {
+                let norm = ((c + 0.20) / 1.20).clamp(0.0, 1.0);
+                1 + (norm * 254.0).round() as u8
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn unpack_ext_voice_sim(q8: u8) -> Option<f32> {
+        if q8 == 0 {
+            None
+        } else {
+            Some(-0.20 + (f32::from(q8 - 1) / 254.0) * 1.20)
+        }
+    }
+
+    pub fn ext_voice_sim(self) -> Option<f32> {
+        Self::unpack_ext_voice_sim(self.ext_voice_sim_q8)
+    }
+
     pub fn mode_param(self) -> f32 {
         ShieldMode::from_u32(self.mode).to_param()
     }
@@ -78,7 +103,9 @@ impl LiveControlState {
             | (u32::from(self.audition_bypass) << 3)
             | (u32::from(self.strict_gate) << 4)
             | (u32::from(self.voice_lock) << 5);
-        let extra = u32::from(self.model_slot.min(MODEL_SLOT_MAX)) | (u32::from(self.vp_seq) << 8);
+        let extra = u32::from(self.model_slot.min(MODEL_SLOT_MAX))
+            | (u32::from(self.vp_seq) << 8)
+            | (u32::from(self.ext_voice_sim_q8) << 16);
         buf[0..4].copy_from_slice(&CTRL_MAGIC.to_le_bytes());
         buf[4..8].copy_from_slice(&self.seq.to_le_bytes());
         buf[8..12].copy_from_slice(&flags.to_le_bytes());
@@ -125,6 +152,7 @@ impl LiveControlState {
             voice_lock: (flags & 32) != 0,
             model_slot: (extra & 0xFF).min(u32::from(MODEL_SLOT_MAX)) as u8,
             vp_seq: ((extra >> 8) & 0xFF) as u8,
+            ext_voice_sim_q8: ((extra >> 16) & 0xFF) as u8,
         })
     }
 }

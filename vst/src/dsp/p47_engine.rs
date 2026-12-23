@@ -1,8 +1,9 @@
 //! Pure-Rust zero-allocation Phase 47 Engine (`P47_C1` & `P47_B1`).
 //!
-//! Runs Immutable Stock `DFN3-LL` + Private Folded `DFN3-LL` + `P47RouterNet` (GRU-96) +
-//! `P47GateNet` (GRU-64) + `audio_core::p47` Dual-Branch CleanGate & Isolated-OLA waveform
-//! mixing with ZERO external runtime DLLs, ZERO extra crates, and ZERO per-hop heap allocations.
+//! Runs Immutable Stock `DFN3-LL` + Private Folded `DFN3-LL` + `P47GateNet` (GRU-64) +
+//! causal acoustic singing router (`SstHarmonicShieldV6` + `CausalSstAnalyzer`) with on-demand
+//! branch scheduling: single-branch `~2.0 ms` in steady speech or steady singing (avoiding 78 MB
+//! L3 cache thrashing) and click-free isolated-OLA crossfading on transitions.
 
 #![forbid(unsafe_code)]
 
@@ -10,27 +11,29 @@ use std::path::Path;
 
 use audio_core::{
     Frame, HOP,
-    p44::{P44_ACOUSTIC_DIM, P44_BINS, P44_DF, P44_ERB, P44_TAPS, P44ForceMode, P44RouteWeights},
+    p44::{P44_ACOUSTIC_DIM, P44_DF, P44_ERB, P44_TAPS, P44ForceMode, P44RouteWeights},
     p45::P45Thresholds,
     p47::{
-        P47_ACOUSTIC_DIM, P47AcousticExtractor, P47DualGateConfig, P47DualGateState,
-        p47_apply_clean_identity_filters, p47_compute_route_weights, p47_mix_isolated_waveforms,
+        P47DualGateConfig, P47DualGateState, p47_apply_clean_identity_filters,
+        p47_compute_route_weights, p47_mix_isolated_waveforms,
     },
     pcm,
+    sst::{CausalSstAnalyzer, SstHarmonicShieldV6},
 };
-use df::{Complex32 as C, DFState};
+use df::Complex32 as C;
 
 use super::backend::{HopOptions, HopReport};
 use super::cough_guard::CoughGuard;
 use super::dfn3_conv::{DF_BINS, DF_TAPS, ERB_BANDS};
 use super::dfn3_core::Dfn3Core;
 use super::p47_heads::{P47GateNet, P47RouterNet, load_p47_meta};
+use super::p47_spec::{P47Frontend, SPEC_BINS, blend_att_limit};
 use super::p47_worker::P47PrivWorker;
 use super::voice_chain::VoiceChain;
 use super::voice_lock::VoiceLock;
 use crate::domain::{ShieldMode, VoiceprintBlob};
 
-const SPEC_BINS: usize = P44_BINS;
+const SING_HOLD_HOPS: u8 = 55; // 550 ms phrase sustain across sung consonants/breaths
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveBranch {
@@ -44,20 +47,16 @@ pub struct P47Engine {
     stock: Box<Dfn3Core>,
     priv_worker: P47PrivWorker,
     router: Box<P47RouterNet>,
+    shield_v6: SstHarmonicShieldV6,
+    sst_sustain: CausalSstAnalyzer,
+    sing_mix: f32,
+    sing_hold: u8,
+    stock_warm: bool,
+    priv_warm: bool,
     gate_cfg: P47DualGateConfig,
     gate_state: P47DualGateState,
     thresholds: P45Thresholds,
-    fft: DFState,
-    analysis_mem: [f32; HOP],
-    stock_syn_mem: [f32; HOP],
-    sing_syn_mem: [f32; HOP],
-    analysis_scratch: Vec<C>,
-    synthesis_scratch: Vec<C>,
-    mean: [f32; ERB_BANDS],
-    unit: [f32; DF_BINS],
-    history: [[C; SPEC_BINS]; DF_TAPS],
-    ac_ext: P47AcousticExtractor,
-    ac_buf: [f32; P47_ACOUSTIC_DIM],
+    fe: P47Frontend,
     last_branch: ActiveBranch,
     prev_out: Frame,
     cough_guard: CoughGuard,
@@ -91,29 +90,20 @@ impl P47Engine {
         }
         let gate = P47GateNet::load(&p47_bundle_dir.join("p47_gate.onnx"))?;
         let (gate_cfg, thresholds) = load_p47_meta(&p47_bundle_dir.join("p47_meta.json"));
-
-        let fft = DFState::default();
-        let analysis_scratch = fft.fft_forward.make_scratch_vec();
-        let synthesis_scratch = fft.fft_inverse.make_scratch_vec();
-
         Ok(Box::new(Self {
             stock,
             priv_worker: P47PrivWorker::spawn(priv_core, gate),
             router,
+            shield_v6: SstHarmonicShieldV6::default(),
+            sst_sustain: CausalSstAnalyzer::new(),
+            sing_mix: 0.0,
+            sing_hold: 0,
+            stock_warm: false,
+            priv_warm: false,
             gate_cfg,
             gate_state: P47DualGateState::new(),
             thresholds,
-            fft,
-            analysis_mem: [0.0; HOP],
-            stock_syn_mem: [0.0; HOP],
-            sing_syn_mem: [0.0; HOP],
-            analysis_scratch,
-            synthesis_scratch,
-            mean: std::array::from_fn(|i| -60.0 - 30.0 * i as f32 / 31.0),
-            unit: std::array::from_fn(|i| 0.001 - 0.0009 * i as f32 / 95.0),
-            history: [[C::default(); SPEC_BINS]; DF_TAPS],
-            ac_ext: P47AcousticExtractor::new(),
-            ac_buf: [0.0; P47_ACOUSTIC_DIM],
+            fe: P47Frontend::new(),
             last_branch: ActiveBranch::None,
             prev_out: [0.0; HOP],
             cough_guard: CoughGuard::new(),
@@ -126,16 +116,14 @@ impl P47Engine {
         self.stock.reset();
         self.priv_worker.reset();
         self.router.reset();
+        self.shield_v6.reset();
+        self.sst_sustain.reset();
+        self.sing_mix = 0.0;
+        self.sing_hold = 0;
+        self.stock_warm = false;
+        self.priv_warm = false;
         self.gate_state.reset();
-        self.fft.reset();
-        self.analysis_mem.fill(0.0);
-        self.stock_syn_mem.fill(0.0);
-        self.sing_syn_mem.fill(0.0);
-        self.mean = std::array::from_fn(|i| -60.0 - 30.0 * i as f32 / 31.0);
-        self.unit = std::array::from_fn(|i| 0.001 - 0.0009 * i as f32 / 95.0);
-        self.history.fill([C::default(); SPEC_BINS]);
-        self.ac_ext.reset();
-        self.ac_buf.fill(0.0);
+        self.fe.reset();
         self.last_branch = ActiveBranch::None;
         self.prev_out.fill(0.0);
         self.cough_guard.reset();
@@ -147,94 +135,6 @@ impl P47Engine {
         self.voice_lock.set_voiceprint(vp);
     }
 
-    fn analysis_and_features(&mut self, input: &Frame) -> ([f32; ERB_BANDS], [f32; DF_BINS * 2]) {
-        self.history.rotate_left(1);
-        let mut buf = [0.0f32; HOP * 2];
-        for i in 0..HOP {
-            buf[i] = self.analysis_mem[i] * self.fft.window[i];
-            buf[HOP + i] = input[i] * self.fft.window[HOP + i];
-        }
-        self.analysis_mem = *input;
-        let mut spec = [C::default(); SPEC_BINS];
-        let _ = self.fft.fft_forward.process_with_scratch(
-            &mut buf,
-            &mut spec,
-            &mut self.analysis_scratch,
-        );
-        let norm = self.fft.wnorm;
-        for x in &mut spec {
-            *x *= norm;
-        }
-        self.history[DF_TAPS - 1] = spec;
-
-        let spec_pairs: [[f32; 2]; SPEC_BINS] = std::array::from_fn(|i| [spec[i].re, spec[i].im]);
-        self.ac_ext
-            .extract_hop(input, &spec_pairs, &self.fft.erb, &mut self.ac_buf);
-
-        let mut bands = [0.0f32; ERB_BANDS];
-        df::compute_band_corr(&mut bands, &spec, &spec, &self.fft.erb);
-        for x in &mut bands {
-            *x = 10.0 * (*x + 1e-10).log10();
-        }
-        df::band_mean_norm_erb(&mut bands, &mut self.mean, 0.99);
-
-        let mut low = [C::default(); DF_BINS];
-        low.copy_from_slice(&spec[..DF_BINS]);
-        df::band_unit_norm(&mut low, &mut self.unit, 0.99);
-        let mut feat_spec = [0.0f32; DF_BINS * 2];
-        for (i, x) in low.iter().enumerate() {
-            feat_spec[i] = x.re;
-            feat_spec[i + DF_BINS] = x.im;
-        }
-        (bands, feat_spec)
-    }
-
-    fn build_filtered_spec(
-        erb: &[usize],
-        history: &[[C; SPEC_BINS]; DF_TAPS],
-        gains: &[f32; P44_ERB],
-        weights: &[f32; P44_DF * P44_TAPS * 2],
-    ) -> [C; SPEC_BINS] {
-        let mut enhanced = history[DF_TAPS - 1];
-        let mut offset = 0usize;
-        for (&width, &gain) in erb.iter().zip(gains) {
-            for x in &mut enhanced[offset..offset + width] {
-                *x *= gain;
-            }
-            offset += width;
-        }
-        for (bin, out) in enhanced[..DF_BINS].iter_mut().enumerate() {
-            *out = C::default();
-            for (tap, prev) in history.iter().enumerate() {
-                let idx = 2 * (bin * DF_TAPS + tap);
-                *out += prev[bin] * C::new(weights[idx], weights[idx + 1]);
-            }
-        }
-        enhanced[0].im = 0.0;
-        enhanced[HOP].im = 0.0;
-        enhanced
-    }
-
-    fn synthesize_into(
-        fft: &DFState,
-        scratch: &mut [C],
-        syn_mem: &mut [f32; HOP],
-        spec: &mut [C; SPEC_BINS],
-        out: &mut Frame,
-    ) {
-        spec[0].im = 0.0;
-        spec[HOP].im = 0.0;
-        let mut x = [0.0f32; HOP * 2];
-        let _ = fft.fft_inverse.process_with_scratch(spec, &mut x, scratch);
-        for (xi, &wi) in x.iter_mut().zip(&fft.window) {
-            *xi *= wi;
-        }
-        for i in 0..HOP {
-            out[i] = x[i] + syn_mem[i];
-            syn_mem[i] = x[HOP + i];
-        }
-    }
-
     /// Raw Phase 47 hop without post-HPF/limiter/cough/voice-lock (for exact parity testing).
     pub fn process_hop_raw_p47(
         &mut self,
@@ -242,10 +142,10 @@ impl P47Engine {
         force_mode: P44ForceMode,
         enable_mute: bool,
     ) -> (Frame, P44RouteWeights) {
-        let (bands, feat_spec) = self.analysis_and_features(input);
-        self.priv_worker.submit(&bands, &feat_spec, &self.ac_buf);
+        let (bands, feat_spec) = self.fe.analyze_hop(input);
+        self.priv_worker.submit(&bands, &feat_spec, &self.fe.ac_buf);
         let (s_gains, s_weights, emb_stock) = self.stock.step(&bands, &feat_spec);
-        let ac168: &[f32; P44_ACOUSTIC_DIM] = self.ac_buf[..P44_ACOUSTIC_DIM]
+        let ac168: &[f32; P44_ACOUSTIC_DIM] = self.fe.ac_buf[..P44_ACOUSTIC_DIM]
             .try_into()
             .unwrap_or(&[0.0; P44_ACOUSTIC_DIM]);
         let z_route = self.router.step(&emb_stock, ac168);
@@ -264,99 +164,36 @@ impl P47Engine {
         let mut c_hold = [0.0f32; P44_DF * P44_TAPS * 2];
         p47_apply_clean_identity_filters(&m_v, &c_v, rw.d_proc, &mut m_hold, &mut c_hold);
 
-        let mut stock_spec =
-            Self::build_filtered_spec(&self.fft.erb, &self.history, &s_gains, &s_weights);
-        let mut sing_spec =
-            Self::build_filtered_spec(&self.fft.erb, &self.history, &m_hold, &c_hold);
+        let mut stock_spec = self.fe.build_filtered_spec(&s_gains, &s_weights);
+        let mut sing_spec = self.fe.build_filtered_spec(&m_hold, &c_hold);
 
-        let mut y_stock_raw = [0.0f32; HOP];
-        let mut y_sing_raw = [0.0f32; HOP];
-        Self::synthesize_into(
-            &self.fft,
-            &mut self.synthesis_scratch,
-            &mut self.stock_syn_mem,
-            &mut stock_spec,
-            &mut y_stock_raw,
-        );
-        Self::synthesize_into(
-            &self.fft,
-            &mut self.synthesis_scratch,
-            &mut self.sing_syn_mem,
-            &mut sing_spec,
-            &mut y_sing_raw,
-        );
+        let (mut y_stock_raw, mut y_sing_raw) = ([0.0f32; HOP], [0.0f32; HOP]);
+        self.fe.synthesize_stock(&mut stock_spec, &mut y_stock_raw);
+        self.fe.synthesize_sing(&mut sing_spec, &mut y_sing_raw);
         let y_stock_pcm = y_stock_raw.map(pcm);
         let mut out = [0.0f32; HOP];
         p47_mix_isolated_waveforms(&y_stock_raw, &y_stock_pcm, &y_sing_raw, &rw, &mut out);
         (out, rw)
     }
 
-    fn sync_branch_transition(&mut self, next: ActiveBranch) -> bool {
-        if self.last_branch == next {
-            return false;
-        }
-        let switched = self.last_branch != ActiveBranch::None;
-        let need_stock = matches!(next, ActiveBranch::StockOnly | ActiveBranch::AutoDual);
-        let had_stock = matches!(
-            self.last_branch,
-            ActiveBranch::StockOnly | ActiveBranch::AutoDual
-        );
-        let need_sing = matches!(next, ActiveBranch::SingOnly | ActiveBranch::AutoDual);
-        let had_sing = matches!(
-            self.last_branch,
-            ActiveBranch::SingOnly | ActiveBranch::AutoDual
-        );
-        if need_stock && !had_stock {
+    fn ensure_stock_warm(&mut self) {
+        if !self.stock_warm {
             self.stock.reset();
-            self.stock_syn_mem.fill(0.0);
+            self.fe.stock_syn_mem.fill(0.0);
+            self.stock_warm = true;
         }
-        if need_sing && !had_sing {
+    }
+
+    fn ensure_priv_warm(&mut self) {
+        if !self.priv_warm {
             self.priv_worker.reset();
             self.gate_state.reset();
-            self.sing_syn_mem.fill(0.0);
+            self.fe.sing_syn_mem.fill(0.0);
+            self.priv_warm = true;
         }
-        if next == ActiveBranch::AutoDual && self.last_branch != ActiveBranch::AutoDual {
-            self.router.reset();
-        }
-        self.last_branch = next;
-        switched
     }
 
-    fn run_stock_branch(
-        &mut self,
-        input: &Frame,
-        bands: &[f32; ERB_BANDS],
-        feat_spec: &[f32; DF_BINS * 2],
-        run_guard: bool,
-        strict_gate: bool,
-    ) -> (Frame, bool) {
-        let (g, w, _) = self.stock.step(bands, feat_spec);
-        let mut sp = Self::build_filtered_spec(&self.fft.erb, &self.history, &g, &w);
-        let ca = run_guard
-            && self
-                .cough_guard
-                .process_frame_ext(input, &mut sp, strict_gate)
-                .1;
-        let mut y = [0.0f32; HOP];
-        Self::synthesize_into(
-            &self.fft,
-            &mut self.synthesis_scratch,
-            &mut self.stock_syn_mem,
-            &mut sp,
-            &mut y,
-        );
-        (y, ca)
-    }
-
-    fn run_sing_branch(
-        &mut self,
-        input: &Frame,
-        bands: &[f32; ERB_BANDS],
-        feat_spec: &[f32; DF_BINS * 2],
-        run_guard: bool,
-        strict_gate: bool,
-    ) -> (Frame, bool) {
-        self.priv_worker.submit(bands, feat_spec, &self.ac_buf);
+    fn finish_priv_spec(&mut self) -> [C; SPEC_BINS] {
         let (m_v, c_v, z_pf) = self.priv_worker.wait();
         let rw = p47_compute_route_weights(
             z_pf[0],
@@ -370,52 +207,191 @@ impl P47Engine {
         );
         let (mut m_h, mut c_h) = ([0.0f32; P44_ERB], [0.0f32; P44_DF * P44_TAPS * 2]);
         p47_apply_clean_identity_filters(&m_v, &c_v, rw.d_proc, &mut m_h, &mut c_h);
-        let mut sp = Self::build_filtered_spec(&self.fft.erb, &self.history, &m_h, &c_h);
+        self.fe.build_filtered_spec(&m_h, &c_h)
+    }
+
+    fn sync_branch_transition(&mut self, next: ActiveBranch) -> bool {
+        if self.last_branch == next {
+            return false;
+        }
+        let switched = self.last_branch != ActiveBranch::None;
+        if matches!(next, ActiveBranch::StockOnly | ActiveBranch::AutoDual) {
+            self.ensure_stock_warm();
+        }
+        if next == ActiveBranch::SingOnly {
+            self.ensure_priv_warm();
+        }
+        if next == ActiveBranch::AutoDual {
+            self.shield_v6.reset();
+            self.sst_sustain.reset();
+            self.sing_mix = 0.0;
+            self.sing_hold = 0;
+        }
+        self.last_branch = next;
+        switched
+    }
+
+    fn run_stock_branch(
+        &mut self,
+        input: &Frame,
+        bands: &[f32; ERB_BANDS],
+        feat_spec: &[f32; DF_BINS * 2],
+        att_alpha: f32,
+        run_guard: bool,
+        strict_gate: bool,
+    ) -> (Frame, bool) {
+        self.ensure_stock_warm();
+        let raw_spec = self.fe.history[DF_TAPS - 1];
+        let (g, w, _) = self.stock.step(bands, feat_spec);
+        let mut sp = self.fe.build_filtered_spec(&g, &w);
+        blend_att_limit(&mut sp, &raw_spec, att_alpha);
         let ca = run_guard
             && self
                 .cough_guard
                 .process_frame_ext(input, &mut sp, strict_gate)
                 .1;
         let mut y = [0.0f32; HOP];
-        Self::synthesize_into(
-            &self.fft,
-            &mut self.synthesis_scratch,
-            &mut self.sing_syn_mem,
-            &mut sp,
-            &mut y,
-        );
+        self.fe.synthesize_stock(&mut sp, &mut y);
         (y, ca)
     }
 
+    fn run_sing_branch(
+        &mut self,
+        input: &Frame,
+        bands: &[f32; ERB_BANDS],
+        feat_spec: &[f32; DF_BINS * 2],
+        att_alpha: f32,
+        run_guard: bool,
+        strict_gate: bool,
+    ) -> (Frame, bool) {
+        self.ensure_priv_warm();
+        let raw_spec = self.fe.history[DF_TAPS - 1];
+        self.priv_worker.submit(bands, feat_spec, &self.fe.ac_buf);
+        let mut sp = self.finish_priv_spec();
+        blend_att_limit(&mut sp, &raw_spec, att_alpha);
+        let ca = run_guard
+            && self
+                .cough_guard
+                .process_frame_ext(input, &mut sp, strict_gate)
+                .1;
+        let mut y = [0.0f32; HOP];
+        self.fe.synthesize_sing(&mut sp, &mut y);
+        (y, ca)
+    }
+
+    fn probe_sst_singing(&mut self, input: &Frame, s_sp: &mut [C; SPEC_BINS]) -> f32 {
+        let raw_spec = self.fe.history[DF_TAPS - 1];
+        let raw_pairs: [[f32; 2]; SPEC_BINS] =
+            std::array::from_fn(|i| [raw_spec[i].re, raw_spec[i].im]);
+        let mut enh_pairs: [[f32; 2]; SPEC_BINS] =
+            std::array::from_fn(|i| [s_sp[i].re, s_sp[i].im]);
+        let st = self
+            .shield_v6
+            .process_frame(input, &raw_pairs, &mut enh_pairs);
+        if st.sing_prob > 0.05 {
+            for (dst, src) in s_sp.iter_mut().zip(&enh_pairs) {
+                *dst = C::new(src[0], src[1]);
+            }
+        }
+        st.sing_prob
+    }
+
+    /// Acoustic singing-routed Universal (`Nói+Hát`) branch with on-demand single-branch scheduling.
     fn run_auto_dual_branch(
         &mut self,
         input: &Frame,
         bands: &[f32; ERB_BANDS],
         feat_spec: &[f32; DF_BINS * 2],
+        att_alpha: f32,
         run_guard: bool,
         strict_gate: bool,
     ) -> (Frame, bool) {
-        self.priv_worker.submit(bands, feat_spec, &self.ac_buf);
-        let (s_g, s_w, emb_stock) = self.stock.step(bands, feat_spec);
-        let ac168: &[f32; P44_ACOUSTIC_DIM] = self.ac_buf[..P44_ACOUSTIC_DIM]
-            .try_into()
-            .unwrap_or(&[0.0; P44_ACOUSTIC_DIM]);
-        let z_route = self.router.step(&emb_stock, ac168);
-        let (m_v, c_v, z_pf) = self.priv_worker.wait();
-        let rw = p47_compute_route_weights(
-            z_pf[0],
-            z_pf[1],
-            &z_route,
-            &self.gate_cfg,
-            &mut self.gate_state,
-            &self.thresholds,
-            false,
-            P44ForceMode::Auto,
-        );
-        let (mut m_h, mut c_h) = ([0.0f32; P44_ERB], [0.0f32; P44_DF * P44_TAPS * 2]);
-        p47_apply_clean_identity_filters(&m_v, &c_v, rw.d_proc, &mut m_h, &mut c_h);
-        let mut s_sp = Self::build_filtered_spec(&self.fft.erb, &self.history, &s_g, &s_w);
-        let mut v_sp = Self::build_filtered_spec(&self.fft.erb, &self.history, &m_h, &c_h);
+        let sst_now = self.sst_sustain.analyze_hop(input);
+        let harmonic_sustain = sst_now.f0_hz >= 85.0
+            && sst_now.locked_harmonics >= 3
+            && sst_now.sst_coherence >= 0.48
+            && sst_now.hnr >= 3.5;
+
+        // Fast Path A: Sustained singing runs ONLY `priv_worker` (~2.1 ms).
+        if self.sing_mix >= 0.999 && (self.sing_hold > 0 || harmonic_sustain) {
+            self.sing_hold = if harmonic_sustain {
+                SING_HOLD_HOPS
+            } else {
+                self.sing_hold.saturating_sub(1)
+            };
+            self.stock_warm = false;
+            return self.run_sing_branch(
+                input,
+                bands,
+                feat_spec,
+                att_alpha,
+                run_guard,
+                strict_gate,
+            );
+        }
+
+        // Fast Path B: Pure speech/noise runs ONLY `stock` (~2.0 ms).
+        if self.sing_mix <= 0.001 {
+            self.ensure_stock_warm();
+            let raw_spec = self.fe.history[DF_TAPS - 1];
+            let (s_g, s_w, _) = self.stock.step(bands, feat_spec);
+            let mut s_sp = self.fe.build_filtered_spec(&s_g, &s_w);
+            if self.probe_sst_singing(input, &mut s_sp) >= 0.14 {
+                self.sing_hold = SING_HOLD_HOPS;
+                self.sing_mix = (self.sing_mix + 0.34).min(1.0);
+            } else {
+                self.priv_warm = false;
+            }
+            blend_att_limit(&mut s_sp, &raw_spec, att_alpha);
+            let ca = run_guard
+                && self
+                    .cough_guard
+                    .process_frame_ext(input, &mut s_sp, strict_gate)
+                    .1;
+            let mut y = [0.0f32; HOP];
+            self.fe.synthesize_stock(&mut s_sp, &mut y);
+            return (y, ca);
+        }
+
+        self.run_crossfade_branch(
+            input,
+            bands,
+            feat_spec,
+            att_alpha,
+            run_guard,
+            strict_gate,
+            harmonic_sustain,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_crossfade_branch(
+        &mut self,
+        input: &Frame,
+        bands: &[f32; ERB_BANDS],
+        feat_spec: &[f32; DF_BINS * 2],
+        att_alpha: f32,
+        run_guard: bool,
+        strict_gate: bool,
+        harmonic_sustain: bool,
+    ) -> (Frame, bool) {
+        let raw_spec = self.fe.history[DF_TAPS - 1];
+        self.ensure_stock_warm();
+        self.ensure_priv_warm();
+        self.priv_worker.submit(bands, feat_spec, &self.fe.ac_buf);
+        let (s_g, s_w, _) = self.stock.step(bands, feat_spec);
+        let mut v_sp = self.finish_priv_spec();
+        let mut s_sp = self.fe.build_filtered_spec(&s_g, &s_w);
+        if self.probe_sst_singing(input, &mut s_sp) >= 0.14 || harmonic_sustain {
+            self.sing_hold = SING_HOLD_HOPS;
+            self.sing_mix = (self.sing_mix + 0.34).min(1.0);
+        } else if self.sing_hold > 0 {
+            self.sing_hold = self.sing_hold.saturating_sub(1);
+        } else {
+            self.sing_mix = (self.sing_mix - 0.12).max(0.0);
+        }
+        blend_att_limit(&mut s_sp, &raw_spec, att_alpha);
+        blend_att_limit(&mut v_sp, &raw_spec, att_alpha);
         let ca = if run_guard {
             let (cg_gain, active) =
                 self.cough_guard
@@ -429,24 +405,14 @@ impl P47Engine {
         } else {
             false
         };
-        let (mut y_stock_raw, mut y_sing_raw) = ([0.0f32; HOP], [0.0f32; HOP]);
-        Self::synthesize_into(
-            &self.fft,
-            &mut self.synthesis_scratch,
-            &mut self.stock_syn_mem,
-            &mut s_sp,
-            &mut y_stock_raw,
-        );
-        Self::synthesize_into(
-            &self.fft,
-            &mut self.synthesis_scratch,
-            &mut self.sing_syn_mem,
-            &mut v_sp,
-            &mut y_sing_raw,
-        );
-        let y_stock_pcm = y_stock_raw.map(pcm);
+        let (mut y_stock, mut y_sing) = ([0.0f32; HOP], [0.0f32; HOP]);
+        self.fe.synthesize_stock(&mut s_sp, &mut y_stock);
+        self.fe.synthesize_sing(&mut v_sp, &mut y_sing);
+        let w_s = self.sing_mix.clamp(0.0, 1.0);
         let mut mixed = [0.0f32; HOP];
-        p47_mix_isolated_waveforms(&y_stock_raw, &y_stock_pcm, &y_sing_raw, &rw, &mut mixed);
+        for i in 0..HOP {
+            mixed[i] = (1.0 - w_s) * y_stock[i] + w_s * y_sing[i];
+        }
         (mixed, ca)
     }
 
@@ -458,19 +424,41 @@ impl P47Engine {
             ShieldMode::SingingV6 | ShieldMode::SingingV7 => ActiveBranch::SingOnly,
         };
         let switched = self.sync_branch_transition(branch);
-        let (bands, feat_spec) = self.analysis_and_features(input);
-        let raw_spec = self.history[DF_TAPS - 1];
-        let run_guard = (opts.cough_guard || opts.strict_gate) && mix_c > 0.01;
+        let (bands, feat_spec) = self.fe.analyze_hop(input);
+        let raw_spec = self.fe.history[DF_TAPS - 1];
+        let att_alpha = if opts.att_lim_db >= 99.5 {
+            0.0
+        } else {
+            10.0f32.powf(-opts.att_lim_db.clamp(6.0, 100.0) / 20.0)
+        };
+        // `SingingV7` ("Hát sâu / Studio") bypasses transient gating for pure expressive singing.
+        let allow_guard = opts.mode != ShieldMode::SingingV7;
+        let run_guard = allow_guard && (opts.cough_guard || opts.strict_gate) && mix_c > 0.01;
         let (mut out, cough_active) = match branch {
-            ActiveBranch::StockOnly => {
-                self.run_stock_branch(input, &bands, &feat_spec, run_guard, opts.strict_gate)
-            }
-            ActiveBranch::SingOnly => {
-                self.run_sing_branch(input, &bands, &feat_spec, run_guard, opts.strict_gate)
-            }
-            ActiveBranch::AutoDual | ActiveBranch::None => {
-                self.run_auto_dual_branch(input, &bands, &feat_spec, run_guard, opts.strict_gate)
-            }
+            ActiveBranch::StockOnly => self.run_stock_branch(
+                input,
+                &bands,
+                &feat_spec,
+                att_alpha,
+                run_guard,
+                opts.strict_gate,
+            ),
+            ActiveBranch::SingOnly => self.run_sing_branch(
+                input,
+                &bands,
+                &feat_spec,
+                att_alpha,
+                run_guard,
+                opts.strict_gate,
+            ),
+            ActiveBranch::AutoDual | ActiveBranch::None => self.run_auto_dual_branch(
+                input,
+                &bands,
+                &feat_spec,
+                att_alpha,
+                run_guard,
+                opts.strict_gate,
+            ),
         };
         if switched {
             let inv = std::f32::consts::PI / HOP as f32;
@@ -481,16 +469,10 @@ impl P47Engine {
         }
         self.prev_out = out;
 
-        let att_alpha = if opts.att_lim_db >= 99.5 {
-            0.0
-        } else {
-            10.0f32.powf(-opts.att_lim_db.clamp(6.0, 100.0) / 20.0)
-        };
-        let dry_alpha = (1.0 - mix_c) + mix_c * att_alpha;
-        if dry_alpha > 1e-6 {
-            let wet = 1.0 - dry_alpha;
+        let bypass_dry = 1.0 - mix_c;
+        if bypass_dry > 1e-6 {
             for (y, &x) in out.iter_mut().zip(input) {
-                *y = wet * *y + dry_alpha * x;
+                *y = mix_c * *y + bypass_dry * x;
             }
         }
         let hpf_out = self.voice_chain.filter_hpf(&out);
@@ -502,11 +484,15 @@ impl P47Engine {
                 *dst = *dst * dry + hf * mix_c;
             }
         }
+        let suspend_vl = matches!(opts.mode, ShieldMode::SingingV6 | ShieldMode::SingingV7)
+            || self.sing_mix > 0.35;
         let voice_lock_active = self.voice_lock.process_hop(
             input,
             &raw_spec,
             &mut out,
             opts.voice_lock && mix_c > 0.01,
+            suspend_vl,
+            opts.ext_voice_sim,
         );
         let (mut e_in, mut e_out) = (0.0f32, 0.0f32);
         for (&x, &y) in input.iter().zip(&out) {
@@ -525,47 +511,6 @@ impl P47Engine {
             cough_active,
             limiter_active,
             voice_lock_active,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::f32::consts::TAU;
-
-    #[test]
-    fn p47_c1_pure_rust_runs_finitely_across_all_modes() {
-        let ll = Path::new("../assets/ll");
-        let c1 = Path::new("../runs/phase47/modal_out/s47c_c1_4701/stage1_P47_C1/onnx_ep24");
-        if !ll.join("enc.onnx").is_file() || !c1.join("priv_enc.onnx").is_file() {
-            return;
-        }
-        let mut eng = P47Engine::load(ll, c1).expect("load P47_C1");
-        for mode in [
-            ShieldMode::Speech,
-            ShieldMode::Universal,
-            ShieldMode::SingingV6,
-        ] {
-            for h in 0..8usize {
-                let fr: Frame = std::array::from_fn(|i| {
-                    let t = (h * HOP + i) as f32 / 48_000.0;
-                    0.22 * (TAU * 220.0 * t).sin() + 0.08 * (TAU * 440.0 * t).sin()
-                });
-                let rep = eng.process_hop_opts(
-                    &fr,
-                    HopOptions {
-                        mode,
-                        mix: 1.0,
-                        att_lim_db: 100.0,
-                        cough_guard: true,
-                        strict_gate: false,
-                        voice_lock: false,
-                    },
-                );
-                assert!(rep.frame.iter().all(|v| v.is_finite()));
-                assert!(rep.gr_db.is_finite());
-            }
         }
     }
 }

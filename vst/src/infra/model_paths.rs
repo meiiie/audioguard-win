@@ -194,31 +194,11 @@ pub fn discover_trained_p47_router(app_dir: Option<&Path>) -> Option<PathBuf> {
     if let Ok(env_rt) = std::env::var("AUDIOGUARD_P47_ROUTER") {
         cands.push(PathBuf::from(env_rt));
     }
-    let rel = Path::new("runs")
-        .join("phase48")
-        .join("screen")
-        .join("exported_B3_s4701_ep6")
-        .join("p47_router.onnx");
     if let Some(a) = app_dir {
         cands.push(a.join("p47_router_trained.onnx"));
-        if let Ok(raw) = std::fs::read_to_string(a.join("dictate_root.txt")) {
-            let linked = PathBuf::from(raw.trim());
-            if !linked.as_os_str().is_empty() {
-                cands.push(linked.join(&rel));
-            }
-        }
     }
     if let Some(dll_dir) = current_module_dir() {
         cands.push(dll_dir.join("p47_router_trained.onnx"));
-        if let Some(p1) = dll_dir.parent() {
-            cands.push(p1.join(&rel));
-            if let Some(p2) = p1.parent() {
-                cands.push(p2.join(&rel));
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        cands.push(cwd.join(&rel));
     }
     cands.into_iter().find(|p| p.is_file())
 }

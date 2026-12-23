@@ -25,6 +25,7 @@ pub struct ProcessorBridge {
     pub(super) cough_guard: AtomicBool,
     pub(super) strict_gate: AtomicBool,
     pub(super) voice_lock: AtomicBool,
+    pub(super) ext_voice_sim_q8: AtomicU8,
     pub(super) audition_bypass: AtomicBool,
     pub(super) model_slot: AtomicU8,
     pub(super) active_slot: AtomicU8,
@@ -56,6 +57,7 @@ impl ProcessorBridge {
             cough_guard: AtomicBool::new(true),
             strict_gate: AtomicBool::new(false),
             voice_lock: AtomicBool::new(false),
+            ext_voice_sim_q8: AtomicU8::new(0),
             audition_bypass: AtomicBool::new(false),
             model_slot: AtomicU8::new(initial_slot.min(MODEL_SLOT_MAX)),
             active_slot: AtomicU8::new(initial_slot.min(MODEL_SLOT_MAX)),
@@ -90,6 +92,8 @@ impl ProcessorBridge {
         self.cough_guard.store(st.cough_guard, Ordering::Release);
         self.strict_gate.store(st.strict_gate, Ordering::Release);
         self.voice_lock.store(st.voice_lock, Ordering::Release);
+        self.ext_voice_sim_q8
+            .store(st.ext_voice_sim_q8, Ordering::Release);
         self.audition_bypass
             .store(st.audition_bypass, Ordering::Release);
         self.model_slot

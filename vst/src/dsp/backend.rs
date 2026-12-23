@@ -23,6 +23,8 @@ pub struct HopOptions {
     pub cough_guard: bool,
     pub strict_gate: bool,
     pub voice_lock: bool,
+    /// Optional out-of-process 192-dim `CAM++` speaker similarity (`[-0.2, 1.0]`).
+    pub ext_voice_sim: Option<f32>,
 }
 
 impl Default for HopOptions {
@@ -34,6 +36,7 @@ impl Default for HopOptions {
             cough_guard: true,
             strict_gate: false,
             voice_lock: false,
+            ext_voice_sim: None,
         }
     }
 }

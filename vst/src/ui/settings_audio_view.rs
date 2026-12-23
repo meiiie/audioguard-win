@@ -86,10 +86,18 @@ fn voice_lock_row(m: &DeckModel, vi: bool) -> AudioSettingRow {
             format!("Enrolling {el:.1}s/{mx:.0}s (RAM)...")
         }
     } else if m.settings.has_voiceprint {
+        match (m.settings.has_campp, vi) {
+            (true, true) => "CAM++ 192D · Tách cả cùng giới",
+            (true, false) => "CAM++ 192D · Same-gender safe",
+            (false, true) => "0-DLL · Dìm giọng lạ -32 dB",
+            (false, false) => "0-DLL · Cuts others -32 dB",
+        }
+        .to_string()
+    } else if m.settings.has_campp {
         if vi {
-            "Đã học · Dìm giọng lạ -32 dB"
+            "CAM++ 192D · Bấm 'Học 5s' (RAM)"
         } else {
-            "Enrolled · Cuts others -32 dB"
+            "CAM++ 192D · Click 'Enroll 5s'"
         }
         .to_string()
     } else if vi {
