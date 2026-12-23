@@ -1,0 +1,72 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="AudioGuard"
+      Manufacturer="The Wiii Lab"
+      Version="$(var.ProductVersion).0"
+      UpgradeCode="B7E4C9A1-4D28-4F62-9A15-6E3F082C4D91"
+      Scope="perUser"
+      InstallerVersion="500"
+      Compressed="yes">
+
+    <SummaryInformation Description="AudioGuard Real-Time CPU Microphone Denoiser (VST2 + Desktop Control)" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of AudioGuard is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AudioGuardIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AudioGuardIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/meiiie/audioguard-win" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="AudioGuard" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="AudioGuard" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainDeckExe" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1001">
+        <File Id="AudioGuardDeckExe" Source="$(var.StageDir)\audioguard_deck.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="MainVstDll" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1002">
+        <File Id="AudioGuardVstDll" Source="$(var.StageDir)\audioguard_vst.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="SetupHelperExe" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1003">
+        <File Id="AudioGuardSetupExe" Source="$(var.StageDir)\AudioGuardSetup.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="ScriptsAndDocs" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1004">
+        <RegistryValue Root="HKCU" Key="Software\TheWiiiLab\AudioGuard" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="InstallPs1" Source="$(var.StageDir)\install_vst.ps1" />
+        <File Id="UninstallPs1" Source="$(var.StageDir)\uninstall_vst.ps1" />
+        <File Id="InstallCmd" Source="$(var.StageDir)\Install-AudioGuard-VST.cmd" />
+        <File Id="UninstallCmd" Source="$(var.StageDir)\Uninstall-AudioGuard-VST.cmd" />
+        <File Id="ReadmeMd" Source="$(var.StageDir)\README.md" />
+        <File Id="LicenseTxt" Source="$(var.StageDir)\LICENSE" />
+        <File Id="NoticeTxt" Source="$(var.StageDir)\NOTICE" />
+        <File Id="ThirdPartyTxt" Source="$(var.StageDir)\THIRD_PARTY_NOTICES.md" />
+        <RemoveFolder Id="CleanInstallFolder" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts" Directory="AppMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1005">
+        <Shortcut
+            Id="AudioGuardMenuShortcut"
+            Name="AudioGuard"
+            Description="AudioGuard Real-Time Microphone Denoiser"
+            Target="[INSTALLFOLDER]audioguard_deck.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AudioGuardIcon" />
+        <RemoveFolder Id="CleanAppMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\TheWiiiLab\AudioGuard" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="AudioGuard" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

@@ -63,10 +63,52 @@ $zipItem = Get-Item -LiteralPath $zipPath
 $zipSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash
 $kb = [Math]::Round($zipItem.Length / 1024.0, 1)
 
-# Emit SHA256SUMS.txt alongside ZIP for GitHub Releases & quick_install.ps1 verification
+# Build self-contained single-EXE GUI installer (AudioGuardSetup.exe + AGBUNDLE ZIP trailer + SHA-256)
+$setupStub = Join-Path $vstSrc 'target\release\AudioGuardSetup.exe'
+$setupFullOut = Join-Path $root 'dist\AudioGuardSetup.exe'
+$sumsLines = @("$($zipSha.ToLowerInvariant())  $pkgName.zip")
+
+if (Test-Path -LiteralPath $setupStub) {
+    $stubBytes = [System.IO.File]::ReadAllBytes($setupStub)
+    $zipBytes = [System.IO.File]::ReadAllBytes($zipPath)
+    $shaAlg = [System.Security.Cryptography.SHA256]::Create()
+    $zipShaBytes = $shaAlg.ComputeHash($zipBytes)
+    $shaAlg.Dispose()
+    $lenBytes = [System.BitConverter]::GetBytes([UInt64]$zipBytes.LongLength)
+    $magicBytes = [System.Text.Encoding]::ASCII.GetBytes('AGBUNDLE')
+
+    $fs = [System.IO.File]::Create($setupFullOut)
+    try {
+        $fs.Write($stubBytes, 0, $stubBytes.Length)
+        $fs.Write($zipBytes, 0, $zipBytes.Length)
+        $fs.Write($lenBytes, 0, $lenBytes.Length)
+        $fs.Write($zipShaBytes, 0, $zipShaBytes.Length)
+        $fs.Write($magicBytes, 0, $magicBytes.Length)
+    } finally {
+        $fs.Dispose()
+    }
+    $exeSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $setupFullOut).Hash
+    $exeKb = [Math]::Round((Get-Item -LiteralPath $setupFullOut).Length / 1024.0, 1)
+    $sumsLines += "$($exeSha.ToLowerInvariant())  AudioGuardSetup.exe"
+    Write-Host "[OK] Built single-file GUI installer: $setupFullOut ($exeKb KB, SHA256=$exeSha)" -ForegroundColor Green
+}
+
+# Build official WiX v5 MSI if `wix` is available on PATH, then include its checksum
+$msiScript = Join-Path $vstSrc 'build_msi.ps1'
+if ((Test-Path -LiteralPath $msiScript) -and (Get-Command wix -ErrorAction SilentlyContinue)) {
+    & $msiScript -Version $Version
+    if ($LASTEXITCODE -ne 0) { throw "vst/build_msi.ps1 failed" }
+}
+$msiPath = Join-Path $root "dist\AudioGuard-$Version-win-x64.msi"
+if (Test-Path -LiteralPath $msiPath) {
+    $msiSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $msiPath).Hash
+    $sumsLines += "$($msiSha.ToLowerInvariant())  AudioGuard-$Version-win-x64.msi"
+}
+
+# Emit unified SHA256SUMS.txt alongside ZIP/EXE/MSI for GitHub Releases & quick_install.ps1
 $sumsPath = Join-Path $root 'dist\SHA256SUMS.txt'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($sumsPath, "$($zipSha.ToLowerInvariant())  $pkgName.zip`n", $utf8NoBom)
+[System.IO.File]::WriteAllText($sumsPath, ($sumsLines -join "`n") + "`n", $utf8NoBom)
 
 Write-Host ""
 Write-Host "[OK] Built portable release archive:" -ForegroundColor Green

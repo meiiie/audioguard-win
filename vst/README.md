@@ -21,15 +21,19 @@ Features:
 - **Macro CLI for Stream Deck / AutoHotkey / gaming mice:** run `audioguard_deck.exe --cmd <action>` (supports `toggle`, `on`, `off`, `mute`, `unmute`, `mute-toggle`, `mode [0|1|2]`, `att [max|natural|light]`, `mix <0..100>`, `status`).
 - **Cross-session IPC with zero Admin at runtime:** communicates via 32-byte CRC32-protected `C:\Users\Public\AudioGuard\live_state.bin` and `live_telemetry.bin` (Windows default ACLs grant both `NT AUTHORITY\INTERACTIVE` and `audiodg.exe`'s `NT AUTHORITY\LOCAL SERVICE` access).
 
-## Quick install (1-line PowerShell or 1-click `.cmd`)
+## Quick install (`.exe`, `.msi`, or 1-line PowerShell)
 
-### Fastest install (1 line in PowerShell — downloads verified release, models, and launches Welcome setup)
+Choose whichever Windows x64 installer fits your workflow — all three download or verify the pinned MIT DeepFilterNet3-LL weights by SHA-256 and require no Rust compiler or VB-CABLE:
+
+1. **Zero-checkbox 1-click GUI installer — `AudioGuardSetup.exe`** (`~1.16 MB`, recommended):
+   Download `AudioGuardSetup.exe` from [GitHub Releases](https://github.com/meiiie/audioguard-win/releases/latest) and double-click it. It extracts its embedded SHA-256-verified `AGBUNDLE` payload, registers **AudioGuard** in Windows **Settings → Apps → Installed Apps** (with built-in `--uninstall` GUI), adds Start Menu + Desktop shortcuts and User `PATH`, wires Equalizer APO `Stage: capture` automatically if installed, and launches straight into the guided Welcome window. Supports `--silent` and `--uninstall`.
+2. **Official Windows Installer MSI — `AudioGuard-0.1.0-win-x64.msi`** (`~728 KB`, WiX v5):
+   Per-user Windows Installer package (zero Admin UAC required) with `MajorUpgrade` and clean MSI uninstall (`msiexec /i AudioGuard-0.1.0-win-x64.msi /qn`).
+3. **1-line PowerShell quick install** (downloads verified release ZIP + `SHA256SUMS.txt` from GitHub Releases):
 
 ```powershell
 irm https://raw.githubusercontent.com/meiiie/audioguard-win/main/vst/quick_install.ps1 | iex
 ```
-
-`quick_install.ps1` downloads the latest signed-checksum release archive from GitHub Releases, verifies `SHA256SUMS.txt` and all three MIT DeepFilterNet3-LL model hashes, installs the plugin automatically if Equalizer APO is detected, adds a Start Menu shortcut (`AudioGuard`), and opens the guided Welcome / Setup window.
 
 ### Option A — Filter your physical Windows microphone globally (Equalizer APO)
 
@@ -70,8 +74,8 @@ powershell -ExecutionPolicy Bypass -File vst/build_vst.ps1 -RunBench
 powershell -ExecutionPolicy Bypass -File vst/build_release_zip.ps1 -SkipBuild
 ```
 
-- `build_vst.ps1` runs `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, unit tests, `tests/no_alloc.rs`, `tests/live_control.rs`, compiles `audioguard_vst.dll`, `audioguard_deck.exe`, and `vst_bench.exe`, and stages everything (including `ll/*.onnx` and the `.cmd`/`.ps1` installers) into `dist/vst/`.
-- `build_release_zip.ps1` packages a portable `~730 KB` redistributable archive `dist/AudioGuard-VST-0.1.0-win-x64.zip` (pass `-IncludeModels` to bundle `ll/*.onnx` for offline installs).
+- `build_vst.ps1` runs `cargo fmt`, `cargo clippy --all-targets --locked -- -D warnings`, unit tests, `tests/no_alloc.rs`, `tests/live_control.rs`, compiles `audioguard_vst.dll`, `audioguard_deck.exe`, `AudioGuardSetup.exe` (with procedurally generated multi-resolution `.ico`, `VS_VERSION_INFO`, and Per-Monitor V2 manifest compiled by Windows SDK `rc.exe`), and `vst_bench.exe`, and stages everything into `dist/vst/`.
+- `build_release_zip.ps1` packages `dist/AudioGuard-VST-0.1.0-win-x64.zip`, builds the self-contained `dist/AudioGuardSetup.exe` (`AGBUNDLE` ZIP trailer + SHA-256), compiles `dist/AudioGuard-0.1.0-win-x64.msi` via `vst/build_msi.ps1` (WiX Toolset v5), and writes `dist/SHA256SUMS.txt` (pass `-IncludeModels` to bundle `ll/*.onnx` for offline installs).
 
 ## Measured host-harness performance
 

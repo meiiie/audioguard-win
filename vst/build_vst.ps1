@@ -23,6 +23,7 @@ try {
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/audioguard_vst.dll') -Destination (Join-Path $outDir 'audioguard_vst.dll') -Force
     Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/audioguard_deck.exe') -Destination (Join-Path $outDir 'audioguard_deck.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/AudioGuardSetup.exe') -Destination (Join-Path $outDir 'AudioGuardSetup.exe') -Force
     Copy-Item -LiteralPath (Join-Path $vstDir 'target/release/vst_bench.exe') -Destination (Join-Path $outDir 'vst_bench.exe') -Force
     foreach ($script in 'Install-AudioGuard-VST.cmd','Uninstall-AudioGuard-VST.cmd','install_vst.ps1','uninstall_vst.ps1','quick_install.ps1','README.md') {
         $srcScript = Join-Path $vstDir $script

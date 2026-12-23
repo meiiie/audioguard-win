@@ -20,6 +20,10 @@ path = "src/bin/vst_bench.rs"
 name = "audioguard_deck"
 path = "src/bin/audioguard_deck.rs"
 
+[[bin]]
+name = "AudioGuardSetup"
+path = "src/bin/audioguard_setup.rs"
+
 [dependencies]
 audio-core = { path = "../core" }
 df = { package = "deep_filter", version = "=0.2.5" }

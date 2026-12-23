@@ -38,7 +38,7 @@ powershell -ExecutionPolicy Bypass -File tools/setup.ps1
 .\AudioGuard.cmd
 ```
 
-To install the standalone physical-microphone VST2 plugin and desktop control app directly on Windows x64 (no Rust compiler or VB-CABLE required):
+To install the standalone physical-microphone VST2 plugin and desktop control app directly on Windows x64 (no Rust compiler or VB-CABLE required), download **`AudioGuardSetup.exe`** (`1.16 MB` 1-click GUI installer) or **`AudioGuard-0.1.0-win-x64.msi`** (`728 KB` WiX v5 MSI) from [GitHub Releases](https://github.com/meiiie/audioguard-win/releases/latest), or run the 1-line PowerShell installer:
 
 ```powershell
 irm https://raw.githubusercontent.com/meiiie/audioguard-win/main/vst/quick_install.ps1 | iex
@@ -77,7 +77,7 @@ Recorded on Windows 11 x64, Intel Core i7-11800H, 16 GiB RAM, built-in Realtek m
 | Neural denoising | 48 kHz DeepFilterNet3 / DFN3-LL pulsed ONNX inference via `tract-onnx` | [filter.rs](src/filter.rs) · [forecast.rs](src/forecast.rs) |
 | Offline dictation &amp; desktop | Silero VAD, causal gain gate, Zipformer-Vi / Whisper via `sherpa-onnx`, F8 hotkey, floating preview, `SendInput` UTF-16 | [speech.rs](src/speech.rs) · [streaming_gate.rs](src/streaming_gate.rs) · [desktop.rs](src/desktop.rs) |
 | Diagnostics &amp; offline eval | WAV enhancement, DNS/VIVOS evaluation, WASAPI cross-correlation latency and cable probes | [eval.rs](src/eval.rs) · [latency.rs](src/latency.rs) |
-| Physical-mic VST2 &amp; Streamer Deck | Standalone 64-bit VST 2.4 DLL (`audioguard_vst.dll`, 0 allocs/hop, ~2.1 ms/hop), Win32 Mic Deck (`audioguard_deck.exe`, `Ctrl+Alt+N/S/M/A`), and 1-click installer for Equalizer APO &amp; OBS | [vst/README.md](vst/README.md) · [vst2.rs](vst/src/vst2.rs) · [audioguard_deck.rs](vst/src/bin/audioguard_deck.rs) |
+| Physical-mic VST2, Desktop Deck &amp; Installers | Standalone 64-bit VST 2.4 DLL (`audioguard_vst.dll`, 0 allocs/hop, ~2.1 ms/hop), Win32 Mic Deck (`audioguard_deck.exe`, `Ctrl+Alt+N/S/M/A`), native GUI installer (`AudioGuardSetup.exe`), and WiX v5 MSI (`AudioGuard.wxs`) for Equalizer APO &amp; OBS | [vst/README.md](vst/README.md) · [vst2.rs](vst/src/vst2.rs) · [audioguard_deck.rs](vst/src/bin/audioguard_deck.rs) · [audioguard_setup.rs](vst/src/bin/audioguard_setup.rs) |
 
 Live microphone audio stays in RAM and is never written to disk or sent over the network. Close `live` when not in a call (`CABLE Output` streams to any app reading it); use `--preview` before testing F8 dictation and avoid terminals or password fields.
 
