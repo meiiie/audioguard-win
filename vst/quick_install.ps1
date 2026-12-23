@@ -53,17 +53,18 @@ if (-not [string]::IsNullOrWhiteSpace($LocalZip)) {
     $baseUrl = "https://github.com/$Repo/releases/download/v$Version"
     $zipUrl = "$baseUrl/$assetName"
     $shaUrl = "$baseUrl/SHA256SUMS.txt"
-    $zipFile = Join-Path $AppInstallDir "$assetName.tmp"
+    $zipFile = Join-Path $AppInstallDir $assetName
+    $tmpZip = "$zipFile.tmp"
     $shaFile = Join-Path $AppInstallDir 'SHA256SUMS.txt.tmp'
 
     Write-Host "[1/4] Downloading AudioGuard v$Version from GitHub Releases..." -ForegroundColor Yellow
     $ok = $false
     for ($try = 1; $try -le 3; $try++) {
         try {
-            Remove-Item -Force -ErrorAction SilentlyContinue $zipFile, $shaFile
+            Remove-Item -Force -ErrorAction SilentlyContinue $tmpZip, $zipFile, $shaFile
             Invoke-WebRequest -Uri $shaUrl -OutFile $shaFile -UseBasicParsing -TimeoutSec 30
-            Invoke-WebRequest -Uri $zipUrl -OutFile $zipFile -UseBasicParsing -TimeoutSec 120
-            if ((Test-Path -LiteralPath $zipFile) -and (Get-Item -LiteralPath $zipFile).Length -ge 200000) {
+            Invoke-WebRequest -Uri $zipUrl -OutFile $tmpZip -UseBasicParsing -TimeoutSec 120
+            if ((Test-Path -LiteralPath $tmpZip) -and (Get-Item -LiteralPath $tmpZip).Length -ge 200000) {
                 $ok = $true
                 break
             }
@@ -91,11 +92,12 @@ if (-not [string]::IsNullOrWhiteSpace($LocalZip)) {
     if ([string]::IsNullOrWhiteSpace($expectedZipSha)) {
         throw "Could not find checksum for $assetName in SHA256SUMS.txt"
     }
-    $actualZipSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipFile).Hash.ToUpperInvariant()
+    $actualZipSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $tmpZip).Hash.ToUpperInvariant()
     if ($actualZipSha -ne $expectedZipSha) {
-        Remove-Item -Force -ErrorAction SilentlyContinue $zipFile, $shaFile
+        Remove-Item -Force -ErrorAction SilentlyContinue $tmpZip, $shaFile
         throw "Release ZIP SHA-256 mismatch (expected $expectedZipSha, got $actualZipSha)."
     }
+    Move-Item -LiteralPath $tmpZip -Destination $zipFile -Force
     Remove-Item -Force -ErrorAction SilentlyContinue $shaFile
     Write-Host "      Verified release archive ($([math]::Round((Get-Item $zipFile).Length / 1KB, 1)) KB, SHA-256 OK)" -ForegroundColor Green
 }
