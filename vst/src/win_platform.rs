@@ -22,9 +22,13 @@ use windows_sys::Win32::Graphics::Gdi::{
     DeleteObject, DrawTextW, FF_DONTCARE, GdiFlush, GetDC, HBITMAP, HDC, HFONT, HGDIOBJ,
     OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, HICON, ICONINFO, SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, ShowWindow,
-    SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow,
+    CreateIconIndirect, HICON, ICONINFO, IDC_ARROW, IDC_HAND, LoadCursorW,
+    SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SetCursor, ShowWindow, SystemParametersInfoW,
+    ULW_ALPHA, UpdateLayeredWindow,
 };
 
 use crate::ui::brand::{NekoPose, draw_neko_mark};
@@ -207,6 +211,31 @@ pub fn apply_dwm_window_chrome(hwnd: HWND, pal: &Palette, is_light: bool, with_c
                 (&txt as *const COLORREF).cast(),
                 4,
             );
+        }
+    }
+}
+
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// Requests a `WM_MOUSELEAVE` notification once the pointer exits `hwnd`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn track_mouse_leave(hwnd: HWND) {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe { TrackMouseEvent(&mut tme) };
+}
+
+/// Switches the active Win32 cursor between pointing hand (interactive) and default arrow.
+pub fn set_pointer_cursor(hand: bool) {
+    unsafe {
+        let id = if hand { IDC_HAND } else { IDC_ARROW };
+        let cur = LoadCursorW(ptr::null_mut(), id);
+        if !cur.is_null() {
+            SetCursor(cur);
         }
     }
 }

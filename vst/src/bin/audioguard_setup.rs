@@ -12,8 +12,9 @@ use audioguard_vst::ui::surface::{RectI, Surface};
 use audioguard_vst::ui::svg::{self, Icon};
 use audioguard_vst::ui::wave::{OrbCenter, OrbMood, draw_aura_orb};
 use audioguard_vst::win_platform::{
-    FontCache, RetainedDib, apply_dwm_window_chrome, detect_os_lang, detect_os_light_theme,
-    draw_with_hfont, query_reduced_motion, wide,
+    FontCache, RetainedDib, WM_MOUSELEAVE, apply_dwm_window_chrome, detect_os_lang,
+    detect_os_light_theme, draw_with_hfont, query_reduced_motion, set_pointer_cursor,
+    track_mouse_leave, wide,
 };
 
 use std::cell::RefCell;
@@ -34,11 +35,12 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, IDC_ARROW, KillTimer,
+    DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, HTCLIENT, IDC_ARROW, KillTimer,
     LoadCursorW, LoadIconW, MSG, MoveWindow, PostQuitMessage, RegisterClassExW, SM_CXSCREEN,
     SM_CYSCREEN, SW_MINIMIZE, SW_SHOW, SendMessageW, SetTimer, ShowWindow, TranslateMessage,
     WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
-    WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP, WS_VISIBLE,
+    WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 const LOGICAL_W: i32 = 464;
@@ -440,6 +442,7 @@ unsafe extern "system" fn setup_wnd_proc(
             unsafe { GetClientRect(hwnd, &mut rc) };
             SHELL.with(|c| {
                 if let Some(sh) = c.borrow_mut().as_mut() {
+                    track_mouse_leave(hwnd);
                     let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
                     let h = hit_test(x, y, rc.right - rc.left, rc.bottom - rc.top, sh.dpi, &snap);
                     if h != sh.hover {
@@ -449,6 +452,25 @@ unsafe extern "system" fn setup_wnd_proc(
                 }
             });
             0
+        }
+        WM_MOUSELEAVE => {
+            SHELL.with(|c| {
+                if let Some(sh) = c.borrow_mut().as_mut()
+                    && sh.hover.is_some()
+                {
+                    sh.hover = None;
+                    unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                }
+            });
+            0
+        }
+        WM_SETCURSOR => {
+            if (lparam & 0xFFFF) as u32 == HTCLIENT {
+                let hand = SHELL.with(|c| c.borrow().as_ref().is_some_and(|s| s.hover.is_some()));
+                set_pointer_cursor(hand);
+                return 1;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_KEYDOWN => {
             let vk = wparam as u16;

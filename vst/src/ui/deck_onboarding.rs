@@ -338,7 +338,7 @@ pub fn paint_setup(
             },
             m.sys.eq_apo_installed,
             if m.sys.eq_apo_installed {
-                str_t.badge_ready
+                str_t.badge_configure
             } else {
                 str_t.badge_download
             },
@@ -391,20 +391,23 @@ pub fn paint_setup(
         surf.fill_circle(ic_cx, ic_cy, 15.0 * s, med_bg, 0.95);
         svg::draw_icon(surf, med_ic, ic_cx, ic_cy, 15.0 * s, 1.85 * s, med_fg, 0.96);
 
+        let busy = m.action_busy == Some(id);
         let badge_r = RectI::new(
             rr.right - sc(92),
             rr.top + sc(28),
             rr.right - sc(14),
             rr.bottom - sc(28),
         );
-        let (bbg, bfg) = if ok {
-            (pal.ok_fill, pal.ok_ink)
+        let (bbg, bfg, badge_lbl) = if busy {
+            (pal.warn_fill, pal.warn_ink, str_t.badge_working)
+        } else if ok {
+            (pal.ok_fill, pal.ok_ink, badge)
         } else {
-            (pal.accent_soft, pal.wave_cobalt)
+            (pal.accent_soft, pal.wave_cobalt, badge)
         };
         surf.round_rect(badge_r, 12.0 * s, Some((bbg, 0.95)), None);
         txt.draw_text(
-            badge,
+            badge_lbl,
             badge_r,
             TextStyle::MicroBold,
             bfg,
@@ -468,8 +471,37 @@ pub fn paint_setup(
         false,
     );
 
-    let cx = w as f32 * 0.5;
-    let dot_y = sc(528) as f32;
-    surf.fill_circle(cx - 9.0 * s, dot_y, 3.2 * s, pal.ink_muted, 0.45);
-    surf.fill_circle(cx + 9.0 * s, dot_y, 3.8 * s, pal.ink_primary, 0.92);
+    if !m.toast_text.is_empty() {
+        let toast_r = RectI::new(pad, sc(504), w - pad, sc(540));
+        let (tbg, tborder, tink) = if m.toast_ok {
+            (pal.ok_fill, pal.ok_accent, pal.ok_ink)
+        } else {
+            (pal.warn_fill, pal.warn_accent, pal.warn_ink)
+        };
+        surf.round_rect(
+            toast_r,
+            10.0 * s,
+            Some((tbg, 0.96)),
+            Some((tborder, 1.0 * s, 0.55)),
+        );
+        let wrap_toast = m.toast_text.chars().count() > 52;
+        txt.draw_text(
+            &m.toast_text,
+            RectI::new(
+                toast_r.left + sc(10),
+                toast_r.top + if wrap_toast { sc(3) } else { 0 },
+                toast_r.right - sc(10),
+                toast_r.bottom - if wrap_toast { sc(3) } else { 0 },
+            ),
+            TextStyle::Micro,
+            tink,
+            TextAlign::Center,
+            wrap_toast,
+        );
+    } else {
+        let cx = w as f32 * 0.5;
+        let dot_y = sc(528) as f32;
+        surf.fill_circle(cx - 9.0 * s, dot_y, 3.2 * s, pal.ink_muted, 0.45);
+        surf.fill_circle(cx + 9.0 * s, dot_y, 3.8 * s, pal.ink_primary, 0.92);
+    }
 }

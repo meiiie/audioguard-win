@@ -14,6 +14,7 @@ param(
     [switch]$SkipShortcut,
     [switch]$SkipRegistry,
     [switch]$NoLaunch,
+    [switch]$PreserveDeck,
     [switch]$SkipModelDownload
 )
 
@@ -108,18 +109,35 @@ function Resolve-OrDownloadModels([string]$BaseDir, [string]$BinDir, [string]$Ca
     return $llCache
 }
 
+function Test-SamePath([string]$A, [string]$B) {
+    try {
+        $fa = [System.IO.Path]::GetFullPath($A).TrimEnd('\', '/')
+        $fb = [System.IO.Path]::GetFullPath($B).TrimEnd('\', '/')
+        return $fa.Equals($fb, [System.StringComparison]::OrdinalIgnoreCase)
+    } catch {
+        return $false
+    }
+}
+
 function Copy-VstBundle([string]$BinDir, [string]$ModelDir, [string]$TargetVstDir) {
     New-Item -ItemType Directory -Force -Path $TargetVstDir | Out-Null
+    $srcDll = Join-Path $BinDir 'audioguard_vst.dll'
     $targetDll = Join-Path $TargetVstDir 'audioguard_vst.dll'
-    try {
-        Copy-Item -LiteralPath (Join-Path $BinDir 'audioguard_vst.dll') -Destination $targetDll -Force
-    } catch {
-        throw "Could not overwrite '$targetDll' (it may be loaded by audiodg.exe or OBS). Close OBS / temporarily disable the VST in Equalizer APO Configurator, then re-run the installer. Details: $($_.Exception.Message)"
+    if (-not (Test-SamePath $srcDll $targetDll)) {
+        try {
+            Copy-Item -LiteralPath $srcDll -Destination $targetDll -Force
+        } catch {
+            throw "Could not overwrite '$targetDll' (it may be loaded by audiodg.exe or OBS). Close OBS / temporarily disable the VST in Equalizer APO Configurator, then re-run the installer. Details: $($_.Exception.Message)"
+        }
     }
     $targetLl = Join-Path $TargetVstDir 'll'
     New-Item -ItemType Directory -Force -Path $targetLl | Out-Null
     foreach ($name in $ModelHashes.Keys) {
-        Copy-Item -LiteralPath (Join-Path $ModelDir $name) -Destination (Join-Path $targetLl $name) -Force
+        $srcM = Join-Path $ModelDir $name
+        $dstM = Join-Path $targetLl $name
+        if (-not (Test-SamePath $srcM $dstM)) {
+            Copy-Item -LiteralPath $srcM -Destination $dstM -Force
+        }
     }
     return $targetDll
 }
@@ -178,16 +196,23 @@ Write-Host "Verified models : $modelDir"
 
 # 1. Install AudioGuard desktop control + local helper bundle into user LocalAppData
 New-Item -ItemType Directory -Force -Path $AppInstallDir | Out-Null
+$srcDeck = Join-Path $binDir 'audioguard_deck.exe'
 $deckTarget = Join-Path $AppInstallDir 'audioguard_deck.exe'
-Stop-RunningDeck $deckTarget
-Copy-Item -LiteralPath (Join-Path $binDir 'audioguard_deck.exe') -Destination $deckTarget -Force
-Copy-Item -LiteralPath (Join-Path $binDir 'audioguard_vst.dll') -Destination (Join-Path $AppInstallDir 'audioguard_vst.dll') -Force
+if ((-not $PreserveDeck) -and (-not (Test-SamePath $srcDeck $deckTarget))) {
+    Stop-RunningDeck $deckTarget
+    Copy-Item -LiteralPath $srcDeck -Destination $deckTarget -Force
+}
+$srcAppDll = Join-Path $binDir 'audioguard_vst.dll'
+$dstAppDll = Join-Path $AppInstallDir 'audioguard_vst.dll'
+if (-not (Test-SamePath $srcAppDll $dstAppDll)) {
+    Copy-Item -LiteralPath $srcAppDll -Destination $dstAppDll -Force
+}
 $appLl = Join-Path $AppInstallDir 'll'
 New-Item -ItemType Directory -Force -Path $appLl | Out-Null
 foreach ($m in $ModelHashes.Keys) {
     $srcM = Join-Path $modelDir $m
     $dstM = Join-Path $appLl $m
-    if ($srcM -ine $dstM) {
+    if (-not (Test-SamePath $srcM $dstM)) {
         Copy-Item -LiteralPath $srcM -Destination $dstM -Force
     }
 }
@@ -198,7 +223,7 @@ foreach ($extra in 'install_vst.ps1', 'Install-AudioGuard-VST.cmd', 'uninstall_v
     }
     if (Test-Path -LiteralPath $srcExtra) {
         $dstExtra = Join-Path $AppInstallDir $extra
-        if ($srcExtra -ine $dstExtra) {
+        if (-not (Test-SamePath $srcExtra $dstExtra)) {
             Copy-Item -LiteralPath $srcExtra -Destination $dstExtra -Force
         }
     }
@@ -301,7 +326,7 @@ if ($InstallObs -or $ObsOnly) {
 }
 
 # 6. Launch Streamer Mic Deck
-if (-not $NoLaunch) {
+if ((-not $NoLaunch) -and (-not $PreserveDeck)) {
     Start-Process -FilePath $deckTarget -WorkingDirectory $AppInstallDir
 }
 

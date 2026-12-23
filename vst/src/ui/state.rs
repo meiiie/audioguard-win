@@ -7,11 +7,11 @@
 use crate::ipc::LiveControlState;
 
 use super::color::{Palette, ThemePref};
-use super::i18n::{Lang, setup_strings};
+use super::i18n::Lang;
 use super::physics::{
-    EnvelopeFollower, RipplePool, SPRING_ORGANIC, SPRING_POINTER, SPRING_SMOOTH, SPRING_SNAPPY,
-    Spring,
+    EnvelopeFollower, RipplePool, SPRING_POINTER, SPRING_SMOOTH, SPRING_SNAPPY, Spring,
 };
+pub use super::setup_state::{SetupMotion, SetupPhase, SetupSnapshot};
 use super::wave::SiriWaveState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,7 @@ pub enum BtnId {
     SetupDone,
     // Control surface
     OpenSetup,
+    MicAudition,
     ToggleFilter,
     ToggleMute,
     HideTray,
@@ -74,6 +75,7 @@ pub const CONTROL_TAB_ORDER: &[BtnId] = &[
     BtnId::ToggleLang,
     BtnId::ToggleTheme,
     BtnId::OpenSetup,
+    BtnId::MicAudition,
     BtnId::ToggleFilter,
     BtnId::ToggleMute,
     BtnId::HideTray,
@@ -104,12 +106,67 @@ impl SystemStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AudioSource {
+    #[default]
+    Idle,
+    LocalMic,
+    VstLive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum AuditionUi {
+    #[default]
+    Idle,
+    Recording {
+        remaining_s: f32,
+    },
+    PlayingRaw,
+    PlayingClean,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveFrame {
+    pub dt: f32,
+    pub in_peak: f32,
+    pub out_peak: f32,
+    pub in_db: f32,
+    pub out_db: f32,
+    pub reduction_db: f32,
+    pub proc_ms: f32,
+    pub bands: [f32; 37],
+    pub has_real_bands: bool,
+    pub source: AudioSource,
+    pub audition: AuditionUi,
+    pub reduced_motion: bool,
+}
+
+impl Default for LiveFrame {
+    fn default() -> Self {
+        Self {
+            dt: 0.033,
+            in_peak: 0.0,
+            out_peak: 0.0,
+            in_db: -72.0,
+            out_db: -72.0,
+            reduction_db: 0.0,
+            proc_ms: 0.0,
+            bands: [0.0; 37],
+            has_real_bands: false,
+            source: AudioSource::Idle,
+            audition: AuditionUi::Idle,
+            reduced_motion: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum DeckEvent {
     Click(BtnId, f32, f32), // button + logical (x, y) click point for tactile ripple
     PressDown(Option<BtnId>, f32, f32),
     PressUp,
     Hover(Option<BtnId>, f32, f32),
+    PointerLeave,
     KeyTab {
         backward: bool,
     },
@@ -122,13 +179,14 @@ pub enum DeckEvent {
     ExternalControl(LiveControlState),
     OsThemeChanged(bool),
     SystemStatusUpdated(SystemStatus),
-    Tick {
-        dt: f32,
-        in_peak: f32,
-        out_peak: f32,
-        vst_live: bool,
-        reduced_motion: bool,
+    MicNameUpdated(String),
+    ActionStarted(BtnId),
+    ActionFinished {
+        ok: bool,
+        message: String,
+        sys: SystemStatus,
     },
+    Tick(LiveFrame),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,8 +198,10 @@ pub enum DeckEffect {
     ShowHud { sticky: bool },
     RefreshTray,
     HideToTray,
-    RunInstallHelper,
-    OpenEqApoDownload,
+    VerifyOrInstallModels,
+    DriverAction,
+    ConnectFilter,
+    ToggleMicAudition,
     QuitApp,
 }
 
@@ -153,6 +213,19 @@ pub struct DeckModel {
     pub control: LiveControlState,
     pub sys: SystemStatus,
     pub vst_live: bool,
+    pub audio_source: AudioSource,
+    pub mic_name: String,
+    pub in_db: f32,
+    pub out_db: f32,
+    pub reduction_db: f32,
+    pub proc_ms: f32,
+    pub live_bands: [f32; 37],
+    pub has_real_bands: bool,
+    pub audition: AuditionUi,
+    pub action_busy: Option<BtnId>,
+    pub toast_text: String,
+    pub toast_ok: bool,
+    pub toast_ttl: f32,
 
     // Interactive touch states
     pub hover_btn: Option<BtnId>,
@@ -196,6 +269,19 @@ impl DeckModel {
             control,
             sys,
             vst_live: false,
+            audio_source: AudioSource::Idle,
+            mic_name: String::new(),
+            in_db: -72.0,
+            out_db: -72.0,
+            reduction_db: 0.0,
+            proc_ms: 0.0,
+            live_bands: [0.0; 37],
+            has_real_bands: false,
+            audition: AuditionUi::Idle,
+            action_busy: None,
+            toast_text: String::new(),
+            toast_ok: true,
+            toast_ttl: 0.0,
             hover_btn: None,
             pressed_btn: None,
             focus_btn: None,
@@ -242,6 +328,16 @@ impl DeckModel {
                 self.pointer_y.set_target(ly);
                 if self.hover_btn != btn {
                     self.hover_btn = btn;
+                    redraw = true;
+                }
+            }
+            DeckEvent::PointerLeave => {
+                if self.pointer_in_window || self.hover_btn.is_some() || self.pressed_btn.is_some()
+                {
+                    self.pointer_in_window = false;
+                    self.hover_btn = None;
+                    self.pressed_btn = None;
+                    self.press_spring.set_target(0.0);
                     redraw = true;
                 }
             }
@@ -348,51 +444,86 @@ impl DeckModel {
                     redraw = true;
                 }
             }
-            DeckEvent::Tick {
-                dt,
-                in_peak,
-                out_peak,
-                vst_live,
-                reduced_motion,
-            } => {
-                if self.vst_live != vst_live {
-                    self.vst_live = vst_live;
+            DeckEvent::MicNameUpdated(name) => {
+                if self.mic_name != name {
+                    self.mic_name = name;
                     redraw = true;
                 }
-                redraw |= self.theme_blend.step(dt, SPRING_SMOOTH, reduced_motion);
-                redraw |= self.mode_pill.step(dt, SPRING_SNAPPY, reduced_motion);
-                redraw |= self.att_pill.step(dt, SPRING_SNAPPY, reduced_motion);
-                redraw |= self.press_spring.step(dt, SPRING_SNAPPY, reduced_motion);
-                redraw |= self.pointer_x.step(dt, SPRING_POINTER, reduced_motion);
-                redraw |= self.pointer_y.step(dt, SPRING_POINTER, reduced_motion);
-                redraw |= self.ripples.step(dt, reduced_motion);
+            }
+            DeckEvent::ActionStarted(btn) => {
+                self.action_busy = Some(btn);
+                redraw = true;
+            }
+            DeckEvent::ActionFinished { ok, message, sys } => {
+                self.action_busy = None;
+                self.sys = sys;
+                self.toast_ok = ok;
+                self.toast_text = message;
+                self.toast_ttl = 6.5;
+                redraw = true;
+            }
+            DeckEvent::Tick(fr) => {
+                let dt = fr.dt;
+                let vst_live = fr.source == AudioSource::VstLive;
+                if self.vst_live != vst_live
+                    || self.audio_source != fr.source
+                    || self.audition != fr.audition
+                {
+                    self.vst_live = vst_live;
+                    self.audio_source = fr.source;
+                    self.audition = fr.audition;
+                    redraw = true;
+                }
+                if self.toast_ttl > 0.0 {
+                    self.toast_ttl = (self.toast_ttl - dt).max(0.0);
+                    if self.toast_ttl == 0.0 && !self.toast_text.is_empty() {
+                        self.toast_text.clear();
+                        redraw = true;
+                    }
+                }
+                self.in_db = fr.in_db;
+                self.out_db = fr.out_db;
+                self.reduction_db = fr.reduction_db;
+                self.proc_ms = fr.proc_ms;
+                self.live_bands = fr.bands;
+                self.has_real_bands = fr.has_real_bands;
 
-                let in_norm = peak_to_norm(in_peak);
-                let out_norm = peak_to_norm(out_peak);
+                redraw |= self.theme_blend.step(dt, SPRING_SMOOTH, fr.reduced_motion);
+                redraw |= self.mode_pill.step(dt, SPRING_SNAPPY, fr.reduced_motion);
+                redraw |= self.att_pill.step(dt, SPRING_SNAPPY, fr.reduced_motion);
+                redraw |= self.press_spring.step(dt, SPRING_SNAPPY, fr.reduced_motion);
+                redraw |= self.pointer_x.step(dt, SPRING_POINTER, fr.reduced_motion);
+                redraw |= self.pointer_y.step(dt, SPRING_POINTER, fr.reduced_motion);
+                redraw |= self.ripples.step(dt, fr.reduced_motion);
+
+                let in_norm = peak_to_norm(fr.in_peak);
+                let out_norm = peak_to_norm(fr.out_peak);
                 redraw |= self.in_env.step(in_norm, dt);
                 redraw |= self.out_env.step(out_norm, dt);
 
-                let voice_drive = if vst_live {
-                    self.out_env.value.max(self.in_env.value * 0.72)
+                let has_live_audio =
+                    fr.source != AudioSource::Idle || fr.audition != AuditionUi::Idle;
+                let voice_drive = if has_live_audio {
+                    self.out_env.value.max(self.in_env.value * 0.65)
                 } else {
-                    0.22
+                    0.06
                 };
-                let noise_drive = if vst_live { self.in_env.value } else { 0.14 };
-                self.wave.step(
-                    dt,
-                    voice_drive,
-                    noise_drive,
-                    self.control.muted,
-                    reduced_motion,
-                );
+                let noise_drive = if has_live_audio {
+                    self.in_env.value
+                } else {
+                    0.04
+                };
+                let mute_wave = self.control.muted && fr.audition == AuditionUi::Idle;
+                self.wave
+                    .step(dt, voice_drive, noise_drive, mute_wave, fr.reduced_motion);
 
-                if !reduced_motion && self.view != View::Setup {
-                    let orb_speed = if self.control.muted {
+                if !fr.reduced_motion && (self.view != View::Setup || self.action_busy.is_some()) {
+                    let orb_speed = if mute_wave {
                         0.28
-                    } else if vst_live {
-                        1.15 + self.in_env.value * 2.1
+                    } else if has_live_audio {
+                        1.05 + self.in_env.value * 2.4
                     } else {
-                        0.85
+                        0.75
                     };
                     self.orb_phase =
                         (self.orb_phase + dt * orb_speed) % (std::f32::consts::TAU * 8.0);
@@ -431,15 +562,26 @@ impl DeckModel {
                 self.focus_btn = None;
                 effects.push(DeckEffect::MarkWelcomeDone);
             }
-            BtnId::SetupRowModels | BtnId::SetupRowPlugin => {
-                effects.push(DeckEffect::RunInstallHelper);
+            BtnId::SetupRowModels => {
+                if self.action_busy.is_none() {
+                    self.action_busy = Some(BtnId::SetupRowModels);
+                    effects.push(DeckEffect::VerifyOrInstallModels);
+                }
             }
             BtnId::SetupRowDriver => {
-                if !self.sys.eq_apo_installed {
-                    effects.push(DeckEffect::OpenEqApoDownload);
-                } else {
-                    effects.push(DeckEffect::RunInstallHelper);
+                if self.action_busy.is_none() {
+                    self.action_busy = Some(BtnId::SetupRowDriver);
+                    effects.push(DeckEffect::DriverAction);
                 }
+            }
+            BtnId::SetupRowPlugin => {
+                if self.action_busy.is_none() {
+                    self.action_busy = Some(BtnId::SetupRowPlugin);
+                    effects.push(DeckEffect::ConnectFilter);
+                }
+            }
+            BtnId::MicAudition => {
+                effects.push(DeckEffect::ToggleMicAudition);
             }
             BtnId::HideTray => effects.push(DeckEffect::HideToTray),
             BtnId::Quit => effects.push(DeckEffect::QuitApp),
@@ -517,158 +659,6 @@ pub fn peak_to_norm(peak: f32) -> f32 {
     ((db + 54.0) / 50.0).clamp(0.0, 1.0)
 }
 
-// ============================================================================
-// Pure Deterministic Setup Installer State Machine
-// ============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SetupPhase {
-    Preparing,
-    Downloading,
-    Extracting,
-    VerifyingModel,
-    Installing,
-    Finishing,
-    Ready,
-    Removing,
-    CleaningShortcuts,
-    Removed,
-    Failed,
-}
-
-#[derive(Debug, Clone)]
-pub struct SetupSnapshot {
-    pub phase: SetupPhase,
-    pub custom_subtitle: Option<String>,
-    pub target_pct: Option<u8>,
-    pub has_log: bool,
-}
-
-impl Default for SetupSnapshot {
-    fn default() -> Self {
-        Self {
-            phase: SetupPhase::Preparing,
-            custom_subtitle: None,
-            target_pct: None,
-            has_log: false,
-        }
-    }
-}
-
-impl SetupSnapshot {
-    /// Enforce monotonic progress percentage during active installation/removal.
-    pub fn advance(&mut self, phase: SetupPhase, pct: Option<u8>, custom_sub: Option<String>) {
-        self.phase = phase;
-        self.custom_subtitle = custom_sub;
-        if let Some(p) = pct {
-            let p = p.min(100);
-            self.target_pct = Some(match self.target_pct {
-                Some(prev) if prev > p => prev,
-                _ => p,
-            });
-        }
-    }
-
-    pub fn fail(&mut self, err_msg: String, has_log: bool) {
-        self.phase = SetupPhase::Failed;
-        self.custom_subtitle = Some(err_msg);
-        self.has_log = has_log;
-    }
-
-    pub const fn is_finished(&self) -> bool {
-        matches!(self.phase, SetupPhase::Ready | SetupPhase::Removed)
-    }
-
-    pub const fn is_failed(&self) -> bool {
-        matches!(self.phase, SetupPhase::Failed)
-    }
-
-    pub fn localized_title(&self, lang: Lang) -> &'static str {
-        let s = setup_strings(lang);
-        match self.phase {
-            SetupPhase::Preparing => s.preparing,
-            SetupPhase::Downloading => s.downloading,
-            SetupPhase::Extracting => s.extracting,
-            SetupPhase::VerifyingModel => s.verifying_model,
-            SetupPhase::Installing => s.installing,
-            SetupPhase::Finishing => s.finishing,
-            SetupPhase::Ready => s.ready_title,
-            SetupPhase::Removing => s.removing_title,
-            SetupPhase::CleaningShortcuts => s.cleaning_shortcuts,
-            SetupPhase::Removed => s.removed_title,
-            SetupPhase::Failed => s.failed_title,
-        }
-    }
-
-    pub fn localized_subtitle(&self, lang: Lang) -> &str {
-        if let Some(ref c) = self.custom_subtitle {
-            return c.as_str();
-        }
-        let s = setup_strings(lang);
-        match self.phase {
-            SetupPhase::Extracting => s.extracting_verified,
-            SetupPhase::VerifyingModel => s.verifying_checksums,
-            SetupPhase::Ready => s.ready_sub,
-            SetupPhase::Removing => s.restoring_audio,
-            SetupPhase::Removed => s.removed_sub,
-            SetupPhase::Failed => s.preview_err_sub,
-            _ => "",
-        }
-    }
-}
-
-pub struct SetupMotion {
-    pub lang: Lang,
-    pub theme_pref: ThemePref,
-    pub os_light: bool,
-    pub theme_blend: Spring,
-    pub progress_spring: Spring,
-    pub orb_phase: f32,
-    pub ripples: RipplePool,
-}
-
-impl SetupMotion {
-    pub fn new(lang: Lang, theme_pref: ThemePref, os_light: bool, initial_pct: f32) -> Self {
-        let light_t = if theme_pref.resolve_is_light(os_light) {
-            1.0
-        } else {
-            0.0
-        };
-        Self {
-            lang,
-            theme_pref,
-            os_light,
-            theme_blend: Spring::settled(light_t),
-            progress_spring: Spring::settled(initial_pct),
-            orb_phase: 0.72,
-            ripples: RipplePool::default(),
-        }
-    }
-
-    pub fn is_light(&self) -> bool {
-        self.theme_pref.resolve_is_light(self.os_light)
-    }
-
-    pub fn toggle_theme(&mut self) {
-        self.theme_pref = self.theme_pref.toggle_from(self.os_light);
-        self.theme_blend
-            .set_target(if self.is_light() { 1.0 } else { 0.0 });
-    }
-
-    pub fn step(&mut self, dt: f32, snap: &SetupSnapshot, reduced_motion: bool) {
-        if let Some(pct) = snap.target_pct {
-            self.progress_spring.set_target(f32::from(pct));
-        }
-        self.theme_blend.step(dt, SPRING_SMOOTH, reduced_motion);
-        self.progress_spring
-            .step(dt, SPRING_ORGANIC, reduced_motion);
-        self.ripples.step(dt, reduced_motion);
-        if !reduced_motion && !snap.is_finished() && !snap.is_failed() {
-            self.orb_phase = (self.orb_phase + dt * 1.35) % (std::f32::consts::TAU * 8.0);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,15 +691,12 @@ mod tests {
         let (_, fx4) = m.handle(DeckEvent::HotkeyToggleMute);
         assert!(m.control.muted);
         assert!(fx4.contains(&DeckEffect::ShowHud { sticky: true }));
-    }
 
-    #[test]
-    fn setup_snapshot_enforces_monotonic_progress_and_bilingual_copy() {
-        let mut s = SetupSnapshot::default();
-        s.advance(SetupPhase::Downloading, Some(48), None);
-        s.advance(SetupPhase::Extracting, Some(18), None);
-        assert_eq!(s.target_pct, Some(48));
-        assert_eq!(s.localized_title(Lang::Vi), "Đang giải nén gói cài đặt");
-        assert_eq!(s.localized_title(Lang::En), "Extracting AudioGuard");
+        let (_, fx5) = m.handle(DeckEvent::Click(BtnId::MicAudition, 320.0, 80.0));
+        assert!(fx5.contains(&DeckEffect::ToggleMicAudition));
+
+        let (redraw_leave, _) = m.handle(DeckEvent::PointerLeave);
+        assert!(!m.pointer_in_window);
+        let _ = redraw_leave;
     }
 }

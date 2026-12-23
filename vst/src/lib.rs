@@ -1,7 +1,10 @@
+pub mod deck_bridge;
 pub mod dfn3_ll;
 pub mod engine;
 pub mod ipc;
+pub mod live_mic;
 pub mod onnx_pb;
+pub mod setup_actions;
 pub mod setup_core;
 pub mod setup_crypto;
 pub mod ui;

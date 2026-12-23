@@ -428,10 +428,13 @@ pub enum WaveVisualMode {
 }
 
 /// Hybrid The Wiii Lab calibrated symmetric bar spectrum + SiriWave-9 volumetric ribbons.
+/// When `real_bands` is `Some`, each of the 37 vertical bars is driven directly by real-time
+/// Goertzel acoustic band energies from the live microphone or A/B audition stream.
 pub fn draw_siri_ribbon(
     surf: &mut Surface<'_>,
     r: RectI,
     wave: &SiriWaveState,
+    real_bands: Option<&[f32; 37]>,
     mode: WaveVisualMode,
     pal: &Palette,
 ) {
@@ -471,37 +474,54 @@ pub fn draw_siri_ribbon(
     };
 
     let base_level = match mode {
-        WaveVisualMode::Paused => 0.24 + wave.noise_amp * 0.48,
+        WaveVisualMode::Paused => (0.08 + wave.noise_amp * 0.90).min(1.0),
         WaveVisualMode::Muted => wave.voice_amp * 0.35,
-        _ => (0.20 + wave.voice_amp * 0.80).min(1.0),
+        _ => (0.08 + wave.voice_amp * 0.92).min(1.0),
     };
 
-    // 1. Fast subtle The Wiii Lab vertical studio spectrum bars (direct column raster, zero SDF calls)
+    // 1. Fast subtle The Wiii Lab vertical studio spectrum bars (driven by real 37-band audio!)
     let bar_count = 37i32;
     let step_x = (w as f32) / (bar_count as f32 + 1.0);
-    let bar_hw = (step_x * 0.16).clamp(1.0, 1.8);
+    let bar_hw = (step_x * 0.17).clamp(1.0, 1.9);
     for bi in 0..bar_count {
         let u = -1.78 + 3.56 * ((bi as f32 + 0.5) / bar_count as f32);
         let env = siri_att(u * 0.85);
-        let mod_h = (0.35
-            + 0.42 * (u * 3.1 - wave.phase * 1.15).sin().abs()
-            + 0.23 * (u * 5.7 + wave.phase * 0.85).cos().abs())
-            * env
-            * base_level;
-        let bh = (mod_h * max_amp * 0.88).max(1.5);
+        let (bar_level, bar_col, bar_a) = if let Some(bands) = real_bands {
+            // Mirror real 37-band acoustic energy symmetrically from center bass/mids outward
+            let dist_center = ((bi - 18).unsigned_abs() as usize).min(18);
+            let idx = (dist_center * 2).min(36);
+            let e = bands[idx].clamp(0.0, 1.0);
+            let col = if e > 0.16 {
+                pal.ink_muted.lerp_srgb(c0, (e * 1.15).min(0.85))
+            } else {
+                pal.ink_muted
+            };
+            (e * (0.45 + 0.55 * env), col, (0.10 + 0.42 * e).min(0.50))
+        } else {
+            let mod_h = (0.35
+                + 0.42 * (u * 3.1 - wave.phase * 1.15).sin().abs()
+                + 0.23 * (u * 5.7 + wave.phase * 0.85).cos().abs())
+                * env
+                * base_level;
+            (
+                mod_h,
+                pal.ink_muted,
+                (0.06 + 0.14 * env * base_level).min(0.20),
+            )
+        };
+        let bh = (bar_level * max_amp * 0.92).max(1.5);
         let bx = r.left as f32 + (bi as f32 + 1.0) * step_x;
         let bx0 = ((bx - bar_hw).floor() as i32).max(r.left).max(0);
         let bx1 = ((bx + bar_hw).ceil() as i32).min(r.right).min(surf.w - 1);
         let by0 = ((mid_y - bh).floor() as i32).max(r.top).max(0);
         let by1 = ((mid_y + bh).ceil() as i32).min(r.bottom).min(surf.h - 1);
-        let bar_a = (0.06 + 0.14 * env * base_level).min(0.20);
         for y in by0..=by1 {
             let cap_y = (bh + 0.5 - (y as f32 + 0.5 - mid_y).abs()).clamp(0.0, 1.0);
             for x in bx0..=bx1 {
                 let cap_x = (bar_hw + 0.5 - (x as f32 + 0.5 - bx).abs()).clamp(0.0, 1.0);
                 let cov = cap_x * cap_y;
                 if cov > 0.01 {
-                    surf.blend(x, y, pal.ink_muted, cov * bar_a);
+                    surf.blend(x, y, bar_col, cov * bar_a);
                 }
             }
         }
@@ -628,6 +648,7 @@ mod tests {
                     &mut s,
                     RectI::new(108, 28, 212, 112),
                     &wave,
+                    None,
                     WaveVisualMode::ActiveBalanced,
                     &pal,
                 );

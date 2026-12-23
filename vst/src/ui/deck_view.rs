@@ -4,15 +4,15 @@ use super::brand::{NekoPose, draw_neko_mark, natural_blink_envelope};
 use super::color::{Palette, Rgb};
 use super::deck_onboarding::{paint_setup, paint_utility_header, paint_welcome};
 use super::i18n::deck_strings;
-use super::state::{BtnId, DeckModel, View, att_index};
+use super::state::{AudioSource, AuditionUi, BtnId, DeckModel, View, att_index};
 use super::surface::{RectI, Surface};
 use super::svg::{self, Icon};
 use super::wave::{WaveVisualMode, draw_siri_ribbon};
 
+pub use super::hud_view::{HUD_H, HUD_W, paint_hud};
+
 pub const BASE_W: i32 = 420;
 pub const BASE_H: i32 = 564;
-pub const HUD_W: i32 = 286;
-pub const HUD_H: i32 = 46;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextStyle {
@@ -177,15 +177,22 @@ fn paint_control(
         s,
     );
 
-    let wave_mode = if m.control.muted {
-        WaveVisualMode::Muted
-    } else if !m.control.enabled {
-        WaveVisualMode::Paused
-    } else {
-        match m.control.mode {
-            0 => WaveVisualMode::ActiveVoice,
-            1 => WaveVisualMode::ActiveBalanced,
-            _ => WaveVisualMode::ActiveSinging,
+    let wave_mode = match m.audition {
+        AuditionUi::Recording { .. } => WaveVisualMode::ActiveBalanced,
+        AuditionUi::PlayingRaw => WaveVisualMode::Paused,
+        AuditionUi::PlayingClean => WaveVisualMode::ActiveVoice,
+        AuditionUi::Idle => {
+            if m.control.muted {
+                WaveVisualMode::Muted
+            } else if !m.control.enabled {
+                WaveVisualMode::Paused
+            } else {
+                match m.control.mode {
+                    0 => WaveVisualMode::ActiveVoice,
+                    1 => WaveVisualMode::ActiveBalanced,
+                    _ => WaveVisualMode::ActiveSinging,
+                }
+            }
         }
     };
     draw_siri_ribbon(
@@ -197,24 +204,32 @@ fn paint_control(
             stage_r.bottom - sc(46),
         ),
         &m.wave,
+        m.has_real_bands.then_some(&m.live_bands),
         wave_mode,
         pal,
     );
 
     // Signature The Wiii Lab Charcoal Atelier micro-Neko medallion (AAA contrast on BOTH Dark & Light!)
-    let neko_pose = if m.control.muted || !m.control.enabled {
+    let neko_pose = if m.audition == AuditionUi::Idle && (m.control.muted || !m.control.enabled) {
         NekoPose::Nap
     } else {
         NekoPose::Peek
     };
     let neko_cx = stage_r.left as f32 + 25.0 * s;
     let neko_cy = stage_r.top as f32 + 24.0 * s;
-    let neko_ring = if m.control.muted {
-        pal.danger_accent
-    } else if !m.control.enabled {
-        pal.warn_accent
-    } else {
-        pal.wave_cobalt
+    let neko_ring = match m.audition {
+        AuditionUi::Recording { .. } => pal.danger_accent,
+        AuditionUi::PlayingRaw => pal.warn_accent,
+        AuditionUi::PlayingClean => pal.ok_accent,
+        AuditionUi::Idle => {
+            if m.control.muted {
+                pal.danger_accent
+            } else if !m.control.enabled {
+                pal.warn_accent
+            } else {
+                pal.wave_cobalt
+            }
+        }
     };
     surf.fill_circle(neko_cx, neko_cy, 14.5 * s, neko_ring, 0.55);
     surf.fill_circle(neko_cx, neko_cy, 13.2 * s, Rgb(36, 36, 36), 0.98);
@@ -229,17 +244,120 @@ fn paint_control(
         0.98,
     );
 
-    let (status_title, status_col, status_sub) = if m.control.muted {
-        (str_t.status_muted, pal.danger_ink, str_t.sub_muted)
-    } else if !m.control.enabled {
-        (str_t.status_paused, pal.warn_ink, str_t.sub_paused)
-    } else {
-        let sub = if m.vst_live {
-            str_t.sub_active_live
-        } else {
-            str_t.sub_active_wait
+    // 1-click RAM-only live A/B mic audition pill in upper-right of acoustic bay
+    let aud_r = RectI::new(
+        stage_r.right - sc(86),
+        stage_r.top + sc(12),
+        stage_r.right - sc(12),
+        stage_r.top + sc(36),
+    );
+    hits.push(HitTarget {
+        id: BtnId::MicAudition,
+        rect: aud_r,
+    });
+    let aud_active = m.audition != AuditionUi::Idle;
+    let aud_hov = m.hover_btn == Some(BtnId::MicAudition);
+    let (aud_bg, aud_border, aud_fg, aud_dot) = if aud_active {
+        let dot = match m.audition {
+            AuditionUi::Recording { .. } => pal.danger_accent,
+            AuditionUi::PlayingRaw => pal.warn_accent,
+            _ => pal.ok_accent,
         };
-        (str_t.status_active, pal.ink_primary, sub)
+        (pal.accent_soft, dot, pal.ink_primary, dot)
+    } else if aud_hov {
+        (
+            pal.bg_hover,
+            pal.border_strong,
+            pal.ink_primary,
+            pal.wave_cobalt,
+        )
+    } else {
+        (
+            pal.bg_track,
+            pal.border_subtle,
+            pal.ink_secondary,
+            pal.wave_cobalt,
+        )
+    };
+    surf.round_rect(
+        aud_r,
+        11.0 * s,
+        Some((aud_bg, 0.92)),
+        Some((
+            aud_border,
+            1.0 * s,
+            if aud_active || aud_hov { 0.85 } else { 0.55 },
+        )),
+    );
+    surf.fill_circle(
+        aud_r.left as f32 + 11.0 * s,
+        (aud_r.top + aud_r.bottom) as f32 * 0.5,
+        3.2 * s,
+        aud_dot,
+        0.95,
+    );
+    if m.focus_btn == Some(BtnId::MicAudition) {
+        draw_focus_ring(surf, aud_r, 11.0 * s, s, pal);
+    }
+    txt.draw_text(
+        if aud_active {
+            str_t.act_stop_test
+        } else {
+            str_t.act_test_mic
+        },
+        RectI::new(
+            aud_r.left + sc(16),
+            aud_r.top,
+            aud_r.right - sc(4),
+            aud_r.bottom,
+        ),
+        TextStyle::MicroBold,
+        aud_fg,
+        TextAlign::Center,
+        false,
+    );
+
+    let (status_title, status_col, status_sub_owned): (&str, Rgb, String) = match m.audition {
+        AuditionUi::Recording { remaining_s } => {
+            let sub = if m.lang == super::i18n::Lang::Vi {
+                format!(
+                    "Hãy nói bình thường · Còn {:.1} giây (chỉ lưu RAM)",
+                    remaining_s
+                )
+            } else {
+                format!("Speak normally · {:.1} s left (RAM only)", remaining_s)
+            };
+            (str_t.audition_rec_title, pal.danger_ink, sub)
+        }
+        AuditionUi::PlayingRaw => (
+            str_t.audition_raw_title,
+            pal.warn_ink,
+            str_t.audition_raw_sub.to_string(),
+        ),
+        AuditionUi::PlayingClean => (
+            str_t.audition_clean_title,
+            pal.ok_ink,
+            str_t.audition_clean_sub.to_string(),
+        ),
+        AuditionUi::Idle => {
+            if m.control.muted {
+                (
+                    str_t.status_muted,
+                    pal.danger_ink,
+                    str_t.sub_muted.to_string(),
+                )
+            } else if !m.control.enabled {
+                let sub = if m.audio_source == AudioSource::LocalMic && !m.mic_name.is_empty() {
+                    format!("{} · {:.0} dBFS", short_mic_name(&m.mic_name), m.in_db)
+                } else {
+                    str_t.sub_paused.to_string()
+                };
+                (str_t.status_paused, pal.warn_ink, sub)
+            } else {
+                let sub = format_live_telemetry_sub(m, str_t);
+                (str_t.status_active, pal.ink_primary, sub)
+            }
+        }
     };
     txt.draw_text(
         status_title,
@@ -255,11 +373,11 @@ fn paint_control(
         false,
     );
     txt.draw_text(
-        status_sub,
+        &status_sub_owned,
         RectI::new(
-            stage_r.left + sc(16),
+            stage_r.left + sc(14),
             stage_r.bottom - sc(24),
-            stage_r.right - sc(16),
+            stage_r.right - sc(14),
             stage_r.bottom - sc(4),
         ),
         TextStyle::Micro,
@@ -470,16 +588,21 @@ fn paint_control(
     );
 
     let foot_y = h - sc(44);
-    let hint = match m.hover_btn.or(m.focus_btn) {
-        Some(BtnId::ToggleTheme) => str_t.toggle_theme_tip,
-        Some(BtnId::ToggleLang) => str_t.toggle_lang_tip,
-        Some(BtnId::ToggleFilter) => str_t.hint_filter,
-        Some(BtnId::ToggleMute) => str_t.hint_mute,
-        Some(BtnId::HideTray) => str_t.hint_hide,
-        Some(BtnId::ModeSpeech | BtnId::ModeUniv | BtnId::ModeSing) => str_t.hint_mode,
-        Some(BtnId::AttMax | BtnId::AttNat | BtnId::AttLight) => str_t.hint_cut,
-        Some(BtnId::OpenSetup) => str_t.hint_setup,
-        _ => str_t.hint_default,
+    let hint = if !m.toast_text.is_empty() {
+        m.toast_text.as_str()
+    } else {
+        match m.hover_btn.or(m.focus_btn) {
+            Some(BtnId::ToggleTheme) => str_t.toggle_theme_tip,
+            Some(BtnId::ToggleLang) => str_t.toggle_lang_tip,
+            Some(BtnId::MicAudition) => str_t.hint_test_mic,
+            Some(BtnId::ToggleFilter) => str_t.hint_filter,
+            Some(BtnId::ToggleMute) => str_t.hint_mute,
+            Some(BtnId::HideTray) => str_t.hint_hide,
+            Some(BtnId::ModeSpeech | BtnId::ModeUniv | BtnId::ModeSing) => str_t.hint_mode,
+            Some(BtnId::AttMax | BtnId::AttNat | BtnId::AttLight) => str_t.hint_cut,
+            Some(BtnId::OpenSetup) => str_t.hint_setup,
+            _ => str_t.hint_default,
+        }
     };
 
     let quit_r = RectI::new(w - pad - sc(54), foot_y, w - pad, foot_y + sc(30));
@@ -601,74 +724,76 @@ fn paint_segmented_row(
     }
 }
 
-pub fn paint_hud(
-    m: &DeckModel,
-    surf: &mut Surface<'_>,
-    txt: &mut dyn TextSink,
-    dpi: u32,
-    layered_alpha: bool,
-) {
-    let pal = m.palette();
-    let s = dpi as f32 / 96.0;
-    let sc = |v: i32| scale_px(v, dpi);
-    let str_t = deck_strings(m.lang);
-
-    if layered_alpha {
-        surf.px.fill(0);
-    } else {
-        surf.clear(pal.bg_canvas, 0xFF);
+fn short_mic_name(raw: &str) -> String {
+    let mut s = raw.trim();
+    for prefix in [
+        "Microphone Array (",
+        "Microphone (",
+        "Headset Microphone (",
+        "Micro (",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_end_matches(')').trim();
+            break;
+        }
     }
-
-    let r = RectI::new(sc(2), sc(2), surf.w - sc(2), surf.h - sc(2));
-    let (dot_col, border_col, label) = if m.control.muted {
-        (pal.danger_accent, pal.danger_accent, str_t.hud_muted)
-    } else if !m.control.enabled {
-        (pal.warn_accent, pal.warn_accent, str_t.hud_paused)
+    // `WAVEINCAPSW` truncates at 31 UTF-16 chars (e.g. "Realtek(R) Au"), normalize cleanly
+    let clean = if s.ends_with(" Au") || s.ends_with(" Aud") || s.ends_with(" Audi") {
+        let base = s.rsplit_once(' ').map_or(s, |(h, _)| h);
+        format!("{base} Audio")
     } else {
-        let mode_lbl = match m.control.mode {
-            0 => str_t.status_voice,
-            1 => str_t.status_balanced,
-            _ => str_t.status_singing,
-        };
-        (pal.ok_accent, pal.border_strong, mode_lbl)
+        s.to_string()
     };
-
-    let bg = if m.control.muted {
-        pal.danger_soft
+    if clean.chars().count() <= 22 {
+        clean
     } else {
-        pal.bg_surface
-    };
-    let rad = (r.height() as f32) * 0.5;
-    if layered_alpha {
-        surf.round_rect_layered(r, rad, Some((bg, 0.94)), Some((border_col, 1.1 * s, 0.72)));
-        surf.fill_circle_layered(
-            r.left as f32 + 20.0 * s,
-            (r.top + r.bottom) as f32 * 0.5,
-            4.5 * s,
-            dot_col,
-            0.96,
-        );
-    } else {
-        surf.round_rect(r, rad, Some((bg, 1.0)), Some((border_col, 1.1 * s, 0.78)));
-        surf.fill_circle(
-            r.left as f32 + 20.0 * s,
-            (r.top + r.bottom) as f32 * 0.5,
-            4.5 * s,
-            dot_col,
-            0.96,
-        );
+        let mut out: String = clean.chars().take(21).collect();
+        out.push('…');
+        out
     }
+}
 
-    txt.draw_text(
-        label,
-        RectI::new(r.left + sc(34), r.top, r.right - sc(16), r.bottom),
-        TextStyle::Control,
-        if m.control.muted {
-            pal.danger_ink
-        } else {
-            pal.ink_primary
-        },
-        TextAlign::Left,
-        false,
-    );
+fn format_live_telemetry_sub(m: &DeckModel, str_t: super::i18n::DeckStrings) -> String {
+    let vi = m.lang == super::i18n::Lang::Vi;
+    match m.audio_source {
+        AudioSource::VstLive => {
+            if m.in_db > -68.0 {
+                if vi {
+                    format!("VST trực tiếp · Vào {:.0} → Ra {:.0} dB", m.in_db, m.out_db)
+                } else {
+                    format!("Live VST · In {:.0} → Out {:.0} dB", m.in_db, m.out_db)
+                }
+            } else {
+                str_t.sub_active_live.to_string()
+            }
+        }
+        AudioSource::LocalMic => {
+            let name = if m.mic_name.is_empty() {
+                if vi {
+                    "Micro mặc định"
+                } else {
+                    "Default mic"
+                }
+                .to_string()
+            } else {
+                short_mic_name(&m.mic_name)
+            };
+            if m.proc_ms > 0.05 {
+                if vi {
+                    format!(
+                        "{name} · Giảm {:.0} dB · {:.1} ms",
+                        m.reduction_db, m.proc_ms
+                    )
+                } else {
+                    format!(
+                        "{name} · Cut {:.0} dB · {:.1} ms",
+                        m.reduction_db, m.proc_ms
+                    )
+                }
+            } else {
+                format!("{name} · {:.0} dBFS", m.in_db)
+            }
+        }
+        AudioSource::Idle => str_t.sub_active_wait.to_string(),
+    }
 }

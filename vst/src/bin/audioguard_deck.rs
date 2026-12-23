@@ -2,7 +2,10 @@
 
 #![windows_subsystem = "windows"]
 
+use audioguard_vst::deck_bridge::{TrayController, sample_live_frame};
 use audioguard_vst::ipc::{LiveControlState, LiveTelemetry, default_ipc_dir};
+use audioguard_vst::live_mic::LiveMicMonitor;
+use audioguard_vst::setup_actions::{ActionOutcome, SetupAction, execute_setup_action};
 use audioguard_vst::ui::color::ThemePref;
 use audioguard_vst::ui::deck_view::{
     BASE_H, BASE_W, HUD_H, HUD_W, HitTarget, paint_deck, scale_px,
@@ -11,15 +14,18 @@ use audioguard_vst::ui::i18n::{Lang, deck_strings};
 use audioguard_vst::ui::state::{BtnId, DeckEffect, DeckEvent, DeckModel, View};
 use audioguard_vst::ui::surface::Surface;
 use audioguard_vst::win_platform::{
-    FontCache, GdiTextSink, RetainedDib, apply_dwm_window_chrome, create_status_icon,
-    default_app_dir, detect_os_lang, detect_os_light_theme, load_prefs, probe_system_status,
-    query_reduced_motion, run_deck_cli_cmd, save_prefs, update_layered_hud, wide,
+    FontCache, GdiTextSink, RetainedDib, WM_MOUSELEAVE, apply_dwm_window_chrome,
+    create_status_icon, default_app_dir, detect_os_lang, detect_os_light_theme, load_prefs,
+    probe_system_status, query_reduced_motion, run_deck_cli_cmd, save_prefs, set_pointer_cursor,
+    track_mouse_leave, update_layered_hud, wide,
 };
 
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -34,22 +40,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
     VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
-use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW, ShellExecuteW,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, HICON,
-    ICON_BIG, ICON_SMALL, IDC_ARROW, IsWindowVisible, LoadCursorW, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETWORKAREA,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow,
-    SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
-    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU,
+    HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, IsWindowVisible, LoadCursorW, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -72,7 +74,6 @@ const MENU_QUIT: usize = 2099;
 
 const DECK_CLASS: &str = "AudioGuardMicDeckWindow";
 const HUD_CLASS: &str = "AudioGuardMicDeckHud";
-const EQ_APO_URL: &str = "https://sourceforge.net/projects/equalizerapo/";
 
 struct DeckShell {
     model: DeckModel,
@@ -81,12 +82,14 @@ struct DeckShell {
     hits: Vec<HitTarget>,
     main_hwnd: HWND,
     hud_hwnd: HWND,
-    tray_icon: HICON,
+    tray: TrayController,
     app_icon: HICON,
-    tray_key: u8,
     dpi: u32,
     dib: RetainedDib,
     fonts: FontCache,
+    live_mic: Option<LiveMicMonitor>,
+    action_out: Arc<Mutex<Option<ActionOutcome>>>,
+    tracking_leave: bool,
     reduced_motion: bool,
     demo_live: bool,
     last_tick: Instant,
@@ -122,6 +125,9 @@ impl DeckShell {
         match fx {
             DeckEffect::PersistControlState => {
                 let _ = self.model.control.write_to(&self.ipc_dir);
+                if let Some(ref mic) = self.live_mic {
+                    mic.set_control(self.model.control);
+                }
             }
             DeckEffect::PersistPrefs => {
                 save_prefs(&self.app_dir, self.model.lang, self.model.theme_pref);
@@ -151,25 +157,41 @@ impl DeckShell {
                     unsafe { ShowWindow(self.main_hwnd, SW_HIDE) };
                 }
             }
-            DeckEffect::RunInstallHelper => {
-                let candidates = [
-                    self.app_dir.join("Install-AudioGuard-VST.cmd"),
-                    std::env::current_exe()
-                        .ok()
-                        .and_then(|p| p.parent().map(|d| d.join("Install-AudioGuard-VST.cmd")))
-                        .unwrap_or_default(),
-                ];
-                if let Some(cmd) = candidates.into_iter().find(|p| p.is_file()) {
-                    shell_open(self.main_hwnd, &cmd.to_string_lossy());
+            DeckEffect::VerifyOrInstallModels => {
+                self.spawn_setup_action(SetupAction::VerifyOrInstallModels);
+            }
+            DeckEffect::DriverAction => {
+                self.spawn_setup_action(SetupAction::DriverAction);
+            }
+            DeckEffect::ConnectFilter => {
+                self.spawn_setup_action(SetupAction::ConnectFilter);
+            }
+            DeckEffect::ToggleMicAudition => {
+                if let Some(ref mic) = self.live_mic {
+                    mic.set_control(self.model.control);
+                    mic.toggle_audition();
                 }
             }
-            DeckEffect::OpenEqApoDownload => shell_open(self.main_hwnd, EQ_APO_URL),
             DeckEffect::QuitApp => {
                 if !self.main_hwnd.is_null() {
                     unsafe { DestroyWindow(self.main_hwnd) };
                 }
             }
         }
+    }
+
+    fn spawn_setup_action(&self, action: SetupAction) {
+        let app_dir = self.app_dir.clone();
+        let lang = self.model.lang;
+        let slot = Arc::clone(&self.action_out);
+        let _ = thread::Builder::new()
+            .name("ag-action".into())
+            .spawn(move || {
+                let outcome = execute_setup_action(action, &app_dir, lang);
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(outcome);
+                }
+            });
     }
 
     fn on_timer(&mut self) {
@@ -181,76 +203,60 @@ impl DeckShell {
             .clamp(0.004, 0.08);
         self.last_tick = now;
 
-        if self.poll_count.is_multiple_of(30) {
+        if let Some(out) = self.action_out.lock().ok().and_then(|mut g| g.take()) {
+            self.dispatch(DeckEvent::ActionFinished {
+                ok: out.ok,
+                message: out.message,
+                sys: out.sys,
+            });
+        }
+
+        let probe_every = if self.model.view == View::Setup {
+            45
+        } else {
+            90
+        };
+        if self.poll_count.is_multiple_of(probe_every) {
             let sys = probe_system_status(&self.app_dir);
             self.dispatch(DeckEvent::SystemStatusUpdated(sys));
         }
         if let Some(ext) = LiveControlState::read_from(&self.ipc_dir) {
             self.dispatch(DeckEvent::ExternalControl(ext));
+            if let Some(ref mic) = self.live_mic {
+                mic.set_control(self.model.control);
+            }
         }
 
-        let telem = LiveTelemetry::read_from(&self.ipc_dir);
-        let (in_peak, out_peak, vst_live) = if self.demo_live {
-            let t = self.poll_count as f32 * 0.12;
-            let p = (0.46 + 0.36 * t.sin().abs() + 0.14 * (t * 2.3).cos().abs()).min(0.95);
-            (p, p * 0.72, true)
-        } else {
-            match telem {
-                Some(t) if t.is_fresh() => (t.in_peak, t.out_peak, true),
-                _ => (0.0, 0.0, false),
-            }
-        };
         let visible = !self.main_hwnd.is_null() && unsafe { IsWindowVisible(self.main_hwnd) != 0 };
-        self.dispatch(DeckEvent::Tick {
+        let telem = LiveTelemetry::read_from(&self.ipc_dir).filter(|t| t.is_fresh());
+        let want_local = visible
+            && !self.demo_live
+            && telem.is_none()
+            && self.model.view == View::Control
+            && !self.model.control.muted;
+        if let Some(ref mic) = self.live_mic {
+            mic.set_capture_desired(want_local);
+        }
+
+        let (frame, mic_name) = sample_live_frame(
             dt,
-            in_peak,
-            out_peak,
-            vst_live,
-            reduced_motion: self.reduced_motion || !visible,
-        });
+            self.poll_count,
+            self.demo_live,
+            visible,
+            self.reduced_motion,
+            telem,
+            self.live_mic.as_ref(),
+        );
+        if let Some(name) = mic_name
+            && name != self.model.mic_name
+        {
+            self.dispatch(DeckEvent::MicNameUpdated(name));
+        }
+        self.dispatch(DeckEvent::Tick(frame));
     }
 
     fn update_tray(&mut self, add: bool) {
-        if self.main_hwnd.is_null() {
-            return;
-        }
-        let pal = self.model.palette();
-        let (key, col) = if self.model.control.muted {
-            (0u8, pal.danger_accent)
-        } else if !self.model.control.enabled {
-            (1u8, pal.warn_accent)
-        } else if self.model.control.mode == 0 {
-            (2u8, pal.ok_accent)
-        } else {
-            (3u8, pal.wave_cobalt)
-        };
-        if add || key != self.tray_key {
-            let ic = create_status_icon(col);
-            if !self.tray_icon.is_null() {
-                unsafe { DestroyIcon(self.tray_icon) };
-            }
-            self.tray_icon = ic;
-            self.tray_key = key;
-        }
-        let s = deck_strings(self.model.lang);
-        let tip = if self.model.control.muted {
-            s.tray_tip_muted
-        } else if !self.model.control.enabled {
-            s.tray_tip_paused
-        } else {
-            s.tray_tip_active
-        };
-        let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = self.main_hwnd;
-        nid.uID = 1;
-        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = self.tray_icon;
-        let tip_w = wide(tip);
-        let n = tip_w.len().min(nid.szTip.len() - 1);
-        nid.szTip[..n].copy_from_slice(&tip_w[..n]);
-        unsafe { Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &nid) };
+        self.tray.update(self.main_hwnd, WM_TRAY, &self.model, add);
     }
 
     fn update_hud(&self, show: bool) {
@@ -258,37 +264,12 @@ impl DeckShell {
     }
 
     fn remove_tray(&mut self) {
-        if !self.main_hwnd.is_null() {
-            let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = self.main_hwnd;
-            nid.uID = 1;
-            unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
-        }
-        if !self.tray_icon.is_null() {
-            unsafe { DestroyIcon(self.tray_icon) };
-            self.tray_icon = ptr::null_mut();
-        }
+        self.tray.remove(self.main_hwnd);
         if !self.app_icon.is_null() {
             unsafe { DestroyIcon(self.app_icon) };
             self.app_icon = ptr::null_mut();
         }
     }
-}
-
-fn shell_open(hwnd: HWND, target: &str) {
-    let op = wide("open");
-    let t = wide(target);
-    unsafe {
-        ShellExecuteW(
-            hwnd,
-            op.as_ptr(),
-            t.as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            SW_SHOW,
-        )
-    };
 }
 
 fn show_tray_menu(hwnd: HWND) {
@@ -373,12 +354,37 @@ unsafe extern "system" fn deck_wnd_proc(
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             SHELL.with(|c| {
                 if let Some(sh) = c.borrow_mut().as_mut() {
+                    if !sh.tracking_leave {
+                        track_mouse_leave(hwnd);
+                        sh.tracking_leave = true;
+                    }
                     let s = sh.dpi as f32 / 96.0;
                     let hit = sh.hit_at(x, y);
                     sh.dispatch(DeckEvent::Hover(hit, x as f32 / s, y as f32 / s));
                 }
             });
             0
+        }
+        WM_MOUSELEAVE => {
+            SHELL.with(|c| {
+                if let Some(sh) = c.borrow_mut().as_mut() {
+                    sh.tracking_leave = false;
+                    sh.dispatch(DeckEvent::PointerLeave);
+                }
+            });
+            0
+        }
+        WM_SETCURSOR => {
+            if (lparam & 0xFFFF) as u32 == HTCLIENT {
+                let hand = SHELL.with(|c| {
+                    c.borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.model.hover_btn.is_some())
+                });
+                set_pointer_cursor(hand);
+                return 1;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
@@ -734,6 +740,8 @@ fn main() {
             ptr::null(),
         );
 
+        let is_demo = args.iter().any(|a| a.starts_with("--demo-"));
+        let live_mic = (!is_demo).then(|| LiveMicMonitor::start(app_dir.clone(), control));
         let mut sh = DeckShell {
             model,
             ipc_dir,
@@ -741,12 +749,14 @@ fn main() {
             hits: Vec::with_capacity(24),
             main_hwnd: hwnd,
             hud_hwnd,
-            tray_icon: ptr::null_mut(),
+            tray: TrayController::default(),
             app_icon,
-            tray_key: 255,
             dpi,
             dib: RetainedDib::default(),
             fonts: FontCache::new(dpi),
+            live_mic,
+            action_out: Arc::new(Mutex::new(None)),
+            tracking_leave: false,
             reduced_motion: query_reduced_motion(),
             demo_live: args.iter().any(|a| a == "--demo-live"),
             last_tick: Instant::now(),
