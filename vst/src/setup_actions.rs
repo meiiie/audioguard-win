@@ -171,6 +171,7 @@ fn run_elevated_and_wait(
     hwnd: HWND,
     file: &str,
     params: &str,
+    work_dir: Option<&Path>,
     show: i32,
     progress_file: Option<&Path>,
     progress: Option<&Arc<Mutex<Option<String>>>>,
@@ -178,6 +179,7 @@ fn run_elevated_and_wait(
     let verb_w = wide("runas");
     let file_w = wide(file);
     let params_w = wide(params);
+    let dir_w = work_dir.map(|p| wide(&p.to_string_lossy()));
     let mut sei: ShellExecuteInfoW = unsafe { std::mem::zeroed() };
     sei.cb_size = std::mem::size_of::<ShellExecuteInfoW>() as u32;
     sei.f_mask = SEE_MASK_NOCLOSEPROCESS;
@@ -185,6 +187,7 @@ fn run_elevated_and_wait(
     sei.lp_verb = verb_w.as_ptr();
     sei.lp_file = file_w.as_ptr();
     sei.lp_parameters = params_w.as_ptr();
+    sei.lp_directory = dir_w.as_ref().map_or(ptr::null(), |v| v.as_ptr());
     sei.n_show = show;
 
     let ok = unsafe { ShellExecuteExW(&mut sei) };
@@ -445,7 +448,8 @@ fn run_auto_setup_all(
             ps_steps.push(format!(
                 "{sel_expr}\n\
                  if (Test-Path -LiteralPath $sel) {{\n\
-                   $ds = Start-Process -FilePath $sel -PassThru\n\
+                   $selDir = Split-Path -Parent $sel\n\
+                   $ds = Start-Process -FilePath $sel -WorkingDirectory $selDir -PassThru\n\
                    & '{}' -DeviceSelectorPid $ds.Id -ProgressFile '{}' -Lang '{}'\n\
                    $ds.WaitForExit()\n\
                  }}",
@@ -455,7 +459,7 @@ fn run_auto_setup_all(
             ));
         } else {
             ps_steps.push(format!(
-                "{sel_expr}\nif (Test-Path -LiteralPath $sel) {{ Start-Process -FilePath $sel -Wait }}"
+                "{sel_expr}\nif (Test-Path -LiteralPath $sel) {{ Start-Process -FilePath $sel -WorkingDirectory (Split-Path -Parent $sel) -Wait }}"
             ));
         }
     }
@@ -485,6 +489,7 @@ fn run_auto_setup_all(
         ptr::null_mut(),
         "powershell.exe",
         &params,
+        None,
         SW_HIDE,
         Some(&prog_file),
         Some(progress),
@@ -676,6 +681,7 @@ pub fn execute_setup_action(
                     ptr::null_mut(),
                     &sel.to_string_lossy(),
                     "",
+                    sel.parent(),
                     SW_SHOW,
                     None,
                     None,
