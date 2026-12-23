@@ -11,9 +11,9 @@ use audioguard_vst::ui::i18n::{Lang, deck_strings};
 use audioguard_vst::ui::state::{BtnId, DeckEffect, DeckEvent, DeckModel, View};
 use audioguard_vst::ui::surface::Surface;
 use audioguard_vst::win_platform::{
-    GdiTextSink, apply_dwm_window_chrome, create_status_icon, default_app_dir, detect_os_lang,
-    detect_os_light_theme, load_prefs, make_topdown_dib, probe_system_status, query_reduced_motion,
-    run_deck_cli_cmd, save_prefs, update_layered_hud, wide,
+    FontCache, GdiTextSink, RetainedDib, apply_dwm_window_chrome, create_status_icon,
+    default_app_dir, detect_os_lang, detect_os_light_theme, load_prefs, probe_system_status,
+    query_reduced_motion, run_deck_cli_cmd, save_prefs, update_layered_hud, wide,
 };
 
 use std::cell::RefCell;
@@ -23,10 +23,7 @@ use std::ptr;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, EndPaint, PAINTSTRUCT, SRCCOPY, SelectObject,
-};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, BitBlt, EndPaint, PAINTSTRUCT, SRCCOPY};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -88,6 +85,8 @@ struct DeckShell {
     app_icon: HICON,
     tray_key: u8,
     dpi: u32,
+    dib: RetainedDib,
+    fonts: FontCache,
     reduced_motion: bool,
     demo_live: bool,
     last_tick: Instant,
@@ -255,7 +254,7 @@ impl DeckShell {
     }
 
     fn update_hud(&self, show: bool) {
-        update_layered_hud(self.hud_hwnd, &self.model, self.dpi, show);
+        update_layered_hud(self.hud_hwnd, &self.model, &self.fonts, self.dpi, show);
     }
 
     fn remove_tray(&mut self) {
@@ -475,35 +474,18 @@ unsafe extern "system" fn deck_wnd_proc(
             let ch = (rc.bottom - rc.top).max(1);
             SHELL.with(|c| {
                 if let Some(sh) = c.borrow_mut().as_mut() {
-                    let bmi = make_topdown_dib(cw, ch);
-                    let mut bits: *mut std::ffi::c_void = ptr::null_mut();
-                    unsafe {
-                        let mem = CreateCompatibleDC(hdc);
-                        let bmp = CreateDIBSection(
-                            hdc,
-                            &bmi,
-                            DIB_RGB_COLORS,
-                            &mut bits,
-                            ptr::null_mut(),
-                            0,
-                        );
-                        if !bmp.is_null() && !bits.is_null() {
-                            let old = SelectObject(mem, bmp);
-                            let px = std::slice::from_raw_parts_mut(
-                                bits as *mut u32,
-                                (cw * ch) as usize,
-                            );
+                    sh.fonts.ensure_dpi(sh.dpi);
+                    if sh.dib.ensure(hdc, cw, ch) {
+                        let mem_dc = sh.dib.dc;
+                        if let Some(px) = sh.dib.pixels_mut() {
                             let mut surf = Surface { w: cw, h: ch, px };
                             let mut sink = GdiTextSink {
-                                hdc: mem,
-                                dpi: sh.dpi,
+                                hdc: mem_dc,
+                                fonts: &sh.fonts,
                             };
                             paint_deck(&sh.model, &mut surf, &mut sink, &mut sh.hits, sh.dpi);
-                            BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-                            SelectObject(mem, old);
-                            DeleteObject(bmp);
+                            unsafe { BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY) };
                         }
-                        DeleteDC(mem);
                     }
                 }
             });
@@ -763,6 +745,8 @@ fn main() {
             app_icon,
             tray_key: 255,
             dpi,
+            dib: RetainedDib::default(),
+            fonts: FontCache::new(dpi),
             reduced_motion: query_reduced_motion(),
             demo_live: args.iter().any(|a| a == "--demo-live"),
             last_tick: Instant::now(),

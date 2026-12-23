@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod brand;
 pub mod color;
 pub mod deck_onboarding;
 pub mod deck_view;

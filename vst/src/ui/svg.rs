@@ -6,6 +6,7 @@
 //! round caps and joins have zero double-alpha overlap artifacts at any DPI.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 use super::color::Rgb;
 use super::surface::Surface;
@@ -37,7 +38,59 @@ struct Seg {
     y1: f32,
 }
 
-/// Draw any 24x24 optical SVG icon centered at `(cx, cy)` with target pixel size `size_px`.
+const ALL_ICONS: [Icon; 15] = [
+    Icon::Mic,
+    Icon::MicOff,
+    Icon::AudioWaveform,
+    Icon::Sun,
+    Icon::Moon,
+    Icon::Languages,
+    Icon::Check,
+    Icon::X,
+    Icon::Minus,
+    Icon::Sliders,
+    Icon::ShieldCheck,
+    Icon::ArrowRight,
+    Icon::ChevronLeft,
+    Icon::ChevronRight,
+    Icon::Sparkles,
+];
+
+fn icon_index(icon: Icon) -> usize {
+    match icon {
+        Icon::Mic => 0,
+        Icon::MicOff => 1,
+        Icon::AudioWaveform => 2,
+        Icon::Sun => 3,
+        Icon::Moon => 4,
+        Icon::Languages => 5,
+        Icon::Check => 6,
+        Icon::X => 7,
+        Icon::Minus => 8,
+        Icon::Sliders => 9,
+        Icon::ShieldCheck => 10,
+        Icon::ArrowRight => 11,
+        Icon::ChevronLeft => 12,
+        Icon::ChevronRight => 13,
+        Icon::Sparkles => 14,
+    }
+}
+
+static ICON_CACHE: OnceLock<[Vec<Seg>; 15]> = OnceLock::new();
+
+fn cached_segments(icon: Icon) -> &'static [Seg] {
+    let tbl = ICON_CACHE.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let mut v = Vec::with_capacity(48);
+            collect_icon_segments(ALL_ICONS[i], &mut v);
+            v
+        })
+    });
+    &tbl[icon_index(icon)]
+}
+
+/// Draw any cached 24x24 optical SVG icon centered at `(cx, cy)` with zero heap allocation
+/// per frame and linear-light gamma-correct SDF anti-aliasing.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_icon(
     surf: &mut Surface<'_>,
@@ -49,25 +102,21 @@ pub fn draw_icon(
     color: Rgb,
     alpha: f32,
 ) {
-    let mut segs = Vec::with_capacity(64);
-    collect_icon_segments(icon, &mut segs);
+    let segs = cached_segments(icon);
     if segs.is_empty() || size_px <= 1.0 || alpha <= 0.002 {
         return;
     }
 
     let scale = size_px / 24.0;
+    let inv_scale = 24.0 / size_px;
     let ox = cx - 12.0 * scale;
     let oy = cy - 12.0 * scale;
-    let hw = (stroke_px * 0.5).max(0.55);
+    let hw_local = ((stroke_px * 0.5).max(0.55)) * inv_scale;
+    let aa_local = 0.70 * inv_scale;
+    let max_d = hw_local + aa_local;
+    let max_d2 = max_d * max_d;
 
-    for seg in &mut segs {
-        seg.x0 = ox + seg.x0 * scale;
-        seg.y0 = oy + seg.y0 * scale;
-        seg.x1 = ox + seg.x1 * scale;
-        seg.y1 = oy + seg.y1 * scale;
-    }
-
-    let pad = hw + 1.5;
+    let pad = (stroke_px * 0.5).max(0.55) + 1.5;
     let x_min = ((cx - size_px * 0.55 - pad).floor() as i32).max(0);
     let y_min = ((cy - size_px * 0.55 - pad).floor() as i32).max(0);
     let x_max = ((cx + size_px * 0.55 + pad).ceil() as i32).min(surf.w - 1);
@@ -76,24 +125,35 @@ pub fn draw_icon(
         return;
     }
 
-    // Single-pass exact min-distance across all vector segments: perfect round caps & joins!
+    // Evaluate distance directly in 24x24 local coordinates: zero Vec allocs, AABB fast-reject!
     for y in y_min..=y_max {
-        let py = y as f32 + 0.5;
+        let py = (y as f32 + 0.5 - oy) * inv_scale;
         for x in x_min..=x_max {
-            let px = x as f32 + 0.5;
-            let mut min_d2 = f32::INFINITY;
-            for seg in &segs {
+            let px = (x as f32 + 0.5 - ox) * inv_scale;
+            let mut min_d2 = max_d2;
+            for seg in segs {
+                let sy_lo = seg.y0.min(seg.y1) - max_d;
+                let sy_hi = seg.y0.max(seg.y1) + max_d;
+                if py < sy_lo || py > sy_hi {
+                    continue;
+                }
+                let sx_lo = seg.x0.min(seg.x1) - max_d;
+                let sx_hi = seg.x0.max(seg.x1) + max_d;
+                if px < sx_lo || px > sx_hi {
+                    continue;
+                }
                 let d2 = dist_seg_sq(px, py, seg.x0, seg.y0, seg.x1, seg.y1);
                 if d2 < min_d2 {
                     min_d2 = d2;
                 }
             }
-            let d = min_d2.sqrt();
-            let cov = (hw + 0.65 - d).clamp(0.0, 1.0);
-            if cov > 0.0 {
-                // Smoothstep AA edge for crisp high-DPI ink
-                let aa = cov * cov * (3.0 - 2.0 * cov);
-                surf.blend(x, y, color, aa * alpha);
+            if min_d2 < max_d2 {
+                let d_px = min_d2.sqrt() * scale;
+                let cov = ((stroke_px * 0.5).max(0.55) + 0.65 - d_px).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let aa = cov * cov * (3.0 - 2.0 * cov);
+                    surf.blend_linear(x, y, color, aa * alpha);
+                }
             }
         }
     }

@@ -1,9 +1,8 @@
-//! Perceptual OKLCH color engine & 2026 Studio Dark/Light design tokens.
+//! Perceptual OKLCH color engine harmonized with The Wiii Lab Warm Atelier palette.
 //!
-//! Implements Björn Ottosson's OKLCH -> OKLab -> linear sRGB -> sRGB pipeline so all
-//! theme transitions (Dark "Atelier Obsidian" <-> Light "Porcelain Studio") interpolate
-//! smoothly in perceptual OKLab space without muddy gray midpoints, and every text/surface
-//! pair is unit-tested against WCAG 2.1 contrast ratios.
+//! Bridges The Wiii Lab's canonical Milk (#F5F0E6) / Mist (#E7E3DE) / Cocoa (#2A2928) /
+//! Charcoal (#1E1D1C) / Sky (#BBDDF2) material identity with optical Cobalt & Glacial Teal
+//! acoustic signal pigments. Every text/surface contrast pair is verified against WCAG 2.1.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -17,6 +16,7 @@ impl Rgb {
         ((a as u32) << 24) | ((self.0 as u32) << 16) | ((self.1 as u32) << 8) | (self.2 as u32)
     }
 
+    #[inline]
     pub fn lerp_srgb(self, other: Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
         let inv = 1.0 - t;
@@ -189,10 +189,10 @@ impl ThemePref {
     }
 }
 
-/// Complete semantic token set for both Dark ("Atelier Obsidian") and Light ("Porcelain Studio").
+/// Complete semantic token set for Dark ("Wiii Charcoal Atelier") & Light ("Wiii Milk Porcelain").
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
-    pub light_factor: f32, // 0.0 = Dark, 1.0 = Light
+    pub light_factor: f32,
     pub bg_canvas: Rgb,
     pub bg_surface: Rgb,
     pub bg_track: Rgb,
@@ -213,14 +213,12 @@ pub struct Palette {
     pub accent_soft: Rgb,
     pub focus_ring: Rgb,
 
-    // Multi-spectral harmonic wave pigments (Cobalt + Indigo + Glacial Teal + Pearl)
     pub wave_cobalt: Rgb,
     pub wave_indigo: Rgb,
     pub wave_teal: Rgb,
     pub wave_highlight: Rgb,
     pub wave_horizon: Rgb,
 
-    // Semantic states
     pub ok_accent: Rgb,
     pub ok_fill: Rgb,
     pub ok_ink: Rgb,
@@ -237,101 +235,100 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Dark Mode — "Atelier Obsidian": graphite-slate studio hardware, crisp porcelain ink,
-    /// Prussian cobalt + indigo + glacial teal optical caustics (zero generic neon-cyan slop).
+    /// Dark — "Wiii Charcoal Atelier": warm carbon-charcoal chassis (#171615 / #21201E),
+    /// Milk ivory typography (#F5F0E6), and luminous Sky-Cobalt-Teal acoustic optics.
     pub fn dark() -> Self {
         Self {
             light_factor: 0.0,
-            bg_canvas: Oklch::new(0.155, 0.012, 260.0).to_rgb(),
-            bg_surface: Oklch::new(0.200, 0.015, 258.0).to_rgb(),
-            bg_track: Oklch::new(0.185, 0.014, 258.0).to_rgb(),
-            bg_hover: Oklch::new(0.245, 0.018, 256.0).to_rgb(),
-            bg_selected: Oklch::new(0.275, 0.024, 255.0).to_rgb(),
-            border_subtle: Oklch::new(0.275, 0.016, 258.0).to_rgb(),
-            border_strong: Oklch::new(0.360, 0.022, 256.0).to_rgb(),
-            specular_edge: Oklch::new(0.950, 0.008, 250.0).to_rgb(),
-            shadow_rgb: Rgb(2, 4, 9),
+            bg_canvas: Oklch::new(0.190, 0.004, 72.0).to_rgb(),
+            bg_surface: Oklch::new(0.238, 0.005, 72.0).to_rgb(),
+            bg_track: Oklch::new(0.214, 0.005, 72.0).to_rgb(),
+            bg_hover: Oklch::new(0.278, 0.006, 72.0).to_rgb(),
+            bg_selected: Oklch::new(0.308, 0.008, 72.0).to_rgb(),
+            border_subtle: Oklch::new(0.305, 0.006, 72.0).to_rgb(),
+            border_strong: Oklch::new(0.390, 0.008, 72.0).to_rgb(),
+            specular_edge: Rgb(0xF5, 0xF0, 0xE6),
+            shadow_rgb: Rgb(6, 5, 4),
 
-            ink_primary: Oklch::new(0.965, 0.006, 250.0).to_rgb(),
-            ink_secondary: Oklch::new(0.755, 0.018, 252.0).to_rgb(),
-            ink_muted: Oklch::new(0.615, 0.020, 254.0).to_rgb(),
-            ink_on_accent: Rgb(250, 252, 255),
+            ink_primary: Rgb(0xF5, 0xF0, 0xE6), // Canonical Wiii Milk
+            ink_secondary: Oklch::new(0.805, 0.010, 75.0).to_rgb(),
+            ink_muted: Oklch::new(0.665, 0.010, 74.0).to_rgb(),
+            ink_on_accent: Rgb(252, 251, 248),
 
-            accent_fill: Oklch::new(0.565, 0.195, 258.0).to_rgb(),
-            accent_hover: Oklch::new(0.620, 0.185, 256.0).to_rgb(),
-            accent_soft: Oklch::new(0.265, 0.055, 258.0).to_rgb(),
-            focus_ring: Oklch::new(0.790, 0.120, 240.0).to_rgb(),
+            accent_fill: Oklch::new(0.560, 0.178, 256.0).to_rgb(),
+            accent_hover: Oklch::new(0.612, 0.172, 254.0).to_rgb(),
+            accent_soft: Oklch::new(0.295, 0.044, 250.0).to_rgb(),
+            focus_ring: Rgb(0xBB, 0xDD, 0xF2), // Canonical Wiii Sky
 
-            wave_cobalt: Oklch::new(0.665, 0.185, 252.0).to_rgb(),
-            wave_indigo: Oklch::new(0.640, 0.175, 276.0).to_rgb(),
-            wave_teal: Oklch::new(0.770, 0.135, 186.0).to_rgb(),
-            wave_highlight: Oklch::new(0.940, 0.035, 232.0).to_rgb(),
-            wave_horizon: Oklch::new(0.520, 0.060, 250.0).to_rgb(),
+            wave_cobalt: Oklch::new(0.685, 0.165, 248.0).to_rgb(),
+            wave_indigo: Oklch::new(0.665, 0.145, 272.0).to_rgb(),
+            wave_teal: Oklch::new(0.790, 0.120, 184.0).to_rgb(),
+            wave_highlight: Rgb(0xE8, 0xF4, 0xFC),
+            wave_horizon: Oklch::new(0.560, 0.032, 242.0).to_rgb(),
 
-            ok_accent: Oklch::new(0.765, 0.155, 162.0).to_rgb(),
-            ok_fill: Oklch::new(0.245, 0.050, 165.0).to_rgb(),
-            ok_ink: Oklch::new(0.840, 0.130, 162.0).to_rgb(),
+            ok_accent: Oklch::new(0.770, 0.142, 162.0).to_rgb(),
+            ok_fill: Oklch::new(0.275, 0.044, 164.0).to_rgb(),
+            ok_ink: Oklch::new(0.845, 0.122, 162.0).to_rgb(),
 
-            warn_accent: Oklch::new(0.810, 0.155, 80.0).to_rgb(),
-            warn_fill: Oklch::new(0.255, 0.055, 76.0).to_rgb(),
-            warn_ink: Oklch::new(0.875, 0.135, 82.0).to_rgb(),
+            warn_accent: Oklch::new(0.815, 0.145, 78.0).to_rgb(),
+            warn_fill: Oklch::new(0.285, 0.048, 76.0).to_rgb(),
+            warn_ink: Oklch::new(0.880, 0.125, 80.0).to_rgb(),
 
-            danger_fill: Oklch::new(0.545, 0.205, 22.0).to_rgb(),
-            danger_hover: Oklch::new(0.605, 0.200, 22.0).to_rgb(),
-            danger_soft: Oklch::new(0.245, 0.068, 18.0).to_rgb(),
-            danger_accent: Oklch::new(0.700, 0.185, 20.0).to_rgb(),
-            danger_ink: Oklch::new(0.795, 0.145, 20.0).to_rgb(),
+            danger_fill: Oklch::new(0.550, 0.195, 22.0).to_rgb(),
+            danger_hover: Oklch::new(0.605, 0.190, 22.0).to_rgb(),
+            danger_soft: Oklch::new(0.275, 0.060, 20.0).to_rgb(),
+            danger_accent: Oklch::new(0.715, 0.172, 22.0).to_rgb(),
+            danger_ink: Oklch::new(0.815, 0.135, 22.0).to_rgb(),
         }
     }
 
-    /// Light Mode — "Porcelain Studio": warm museum alabaster canvas, crisp elevated white
-    /// surfaces, optical sapphire/indigo/teal ink ribbons (Braun / Bang & Olufsen sensibility).
+    /// Light — "Wiii Milk & Mist Porcelain": warm Mist gallery paper (#F1EEE8), Milk cards
+    /// (#FAF8F4), Cocoa ink (#2A2928), and rich optical Sapphire-Indigo-Teal acoustic ink.
     pub fn light() -> Self {
         Self {
             light_factor: 1.0,
-            bg_canvas: Oklch::new(0.968, 0.005, 252.0).to_rgb(),
-            bg_surface: Oklch::new(0.996, 0.002, 252.0).to_rgb(),
-            bg_track: Oklch::new(0.935, 0.008, 254.0).to_rgb(),
-            bg_hover: Oklch::new(0.912, 0.012, 254.0).to_rgb(),
-            bg_selected: Oklch::new(0.996, 0.002, 252.0).to_rgb(),
-            border_subtle: Oklch::new(0.885, 0.010, 254.0).to_rgb(),
-            border_strong: Oklch::new(0.790, 0.016, 254.0).to_rgb(),
-            specular_edge: Rgb(255, 255, 255),
-            shadow_rgb: Rgb(18, 28, 48),
+            bg_canvas: Oklch::new(0.948, 0.008, 82.0).to_rgb(),
+            bg_surface: Oklch::new(0.985, 0.005, 84.0).to_rgb(),
+            bg_track: Oklch::new(0.912, 0.010, 80.0).to_rgb(),
+            bg_hover: Oklch::new(0.888, 0.011, 80.0).to_rgb(),
+            bg_selected: Oklch::new(0.988, 0.004, 84.0).to_rgb(),
+            border_subtle: Oklch::new(0.865, 0.011, 80.0).to_rgb(),
+            border_strong: Oklch::new(0.772, 0.014, 78.0).to_rgb(),
+            specular_edge: Rgb(255, 254, 251),
+            shadow_rgb: Rgb(42, 39, 36),
 
-            ink_primary: Oklch::new(0.200, 0.018, 258.0).to_rgb(),
-            ink_secondary: Oklch::new(0.435, 0.022, 256.0).to_rgb(),
-            ink_muted: Oklch::new(0.515, 0.020, 256.0).to_rgb(),
-            ink_on_accent: Rgb(255, 255, 255),
+            ink_primary: Rgb(0x2A, 0x29, 0x28), // Canonical Wiii Cocoa
+            ink_secondary: Oklch::new(0.450, 0.010, 74.0).to_rgb(),
+            ink_muted: Oklch::new(0.510, 0.010, 74.0).to_rgb(),
+            ink_on_accent: Rgb(253, 252, 250),
 
-            accent_fill: Oklch::new(0.515, 0.200, 260.0).to_rgb(),
-            accent_hover: Oklch::new(0.465, 0.205, 260.0).to_rgb(),
-            accent_soft: Oklch::new(0.920, 0.032, 256.0).to_rgb(),
-            focus_ring: Oklch::new(0.545, 0.195, 258.0).to_rgb(),
+            accent_fill: Oklch::new(0.505, 0.185, 258.0).to_rgb(),
+            accent_hover: Oklch::new(0.455, 0.190, 258.0).to_rgb(),
+            accent_soft: Oklch::new(0.915, 0.032, 244.0).to_rgb(),
+            focus_ring: Oklch::new(0.540, 0.175, 256.0).to_rgb(),
 
-            wave_cobalt: Oklch::new(0.510, 0.205, 258.0).to_rgb(),
-            wave_indigo: Oklch::new(0.490, 0.195, 276.0).to_rgb(),
-            wave_teal: Oklch::new(0.575, 0.130, 186.0).to_rgb(),
-            wave_highlight: Oklch::new(0.760, 0.095, 240.0).to_rgb(),
-            wave_horizon: Oklch::new(0.720, 0.045, 255.0).to_rgb(),
+            wave_cobalt: Oklch::new(0.495, 0.185, 256.0).to_rgb(),
+            wave_indigo: Oklch::new(0.490, 0.165, 274.0).to_rgb(),
+            wave_teal: Oklch::new(0.555, 0.120, 184.0).to_rgb(),
+            wave_highlight: Rgb(0xBB, 0xDD, 0xF2),
+            wave_horizon: Oklch::new(0.715, 0.025, 80.0).to_rgb(),
 
-            ok_accent: Oklch::new(0.555, 0.145, 162.0).to_rgb(),
-            ok_fill: Oklch::new(0.930, 0.038, 162.0).to_rgb(),
-            ok_ink: Oklch::new(0.425, 0.125, 162.0).to_rgb(),
+            ok_accent: Oklch::new(0.545, 0.138, 162.0).to_rgb(),
+            ok_fill: Oklch::new(0.922, 0.034, 162.0).to_rgb(),
+            ok_ink: Oklch::new(0.415, 0.118, 162.0).to_rgb(),
 
-            warn_accent: Oklch::new(0.630, 0.165, 74.0).to_rgb(),
-            warn_fill: Oklch::new(0.945, 0.045, 82.0).to_rgb(),
-            warn_ink: Oklch::new(0.470, 0.135, 70.0).to_rgb(),
+            warn_accent: Oklch::new(0.625, 0.155, 74.0).to_rgb(),
+            warn_fill: Oklch::new(0.935, 0.042, 82.0).to_rgb(),
+            warn_ink: Oklch::new(0.460, 0.125, 70.0).to_rgb(),
 
-            danger_fill: Oklch::new(0.530, 0.210, 22.0).to_rgb(),
-            danger_hover: Oklch::new(0.480, 0.210, 22.0).to_rgb(),
-            danger_soft: Oklch::new(0.940, 0.036, 20.0).to_rgb(),
-            danger_accent: Oklch::new(0.545, 0.205, 22.0).to_rgb(),
-            danger_ink: Oklch::new(0.470, 0.185, 22.0).to_rgb(),
+            danger_fill: Oklch::new(0.525, 0.200, 22.0).to_rgb(),
+            danger_hover: Oklch::new(0.475, 0.200, 22.0).to_rgb(),
+            danger_soft: Oklch::new(0.932, 0.036, 20.0).to_rgb(),
+            danger_accent: Oklch::new(0.540, 0.195, 22.0).to_rgb(),
+            danger_ink: Oklch::new(0.465, 0.178, 22.0).to_rgb(),
         }
     }
 
-    /// Smooth perceptual OKLab morph between Dark (0.0) and Light (1.0).
     pub fn blended(light_t: f32) -> Self {
         let t = light_t.clamp(0.0, 1.0);
         if t <= 0.002 {
@@ -391,49 +388,31 @@ mod tests {
         for pal in [Palette::dark(), Palette::light()] {
             assert!(
                 contrast_ratio(pal.ink_primary, pal.bg_canvas) >= 12.0,
-                "primary text contrast too low"
+                "primary text contrast too low: {}",
+                contrast_ratio(pal.ink_primary, pal.bg_canvas)
             );
             assert!(
                 contrast_ratio(pal.ink_secondary, pal.bg_canvas) >= 6.0,
-                "secondary text contrast too low"
+                "secondary text contrast too low: {}",
+                contrast_ratio(pal.ink_secondary, pal.bg_canvas)
             );
             assert!(
                 contrast_ratio(pal.ink_muted, pal.bg_canvas) >= 4.5,
-                "muted text contrast below WCAG AA 4.5:1: {}",
+                "muted text contrast below WCAG AA: {}",
                 contrast_ratio(pal.ink_muted, pal.bg_canvas)
             );
-            assert!(
-                contrast_ratio(pal.ink_on_accent, pal.accent_fill) >= 4.5,
-                "CTA button text contrast below WCAG AA: {}",
-                contrast_ratio(pal.ink_on_accent, pal.accent_fill)
-            );
-            assert!(
-                contrast_ratio(pal.ink_on_accent, pal.danger_fill) >= 4.5,
-                "danger CTA contrast below WCAG AA: {}",
-                contrast_ratio(pal.ink_on_accent, pal.danger_fill)
-            );
-            assert!(
-                contrast_ratio(pal.ok_ink, pal.ok_fill) >= 4.5,
-                "ok badge contrast below WCAG AA: {}",
-                contrast_ratio(pal.ok_ink, pal.ok_fill)
-            );
-            assert!(
-                contrast_ratio(pal.warn_ink, pal.warn_fill) >= 4.5,
-                "warn badge contrast below WCAG AA: {}",
-                contrast_ratio(pal.warn_ink, pal.warn_fill)
-            );
-            assert!(
-                contrast_ratio(pal.danger_ink, pal.danger_soft) >= 4.5,
-                "danger badge contrast below WCAG AA: {}",
-                contrast_ratio(pal.danger_ink, pal.danger_soft)
-            );
+            assert!(contrast_ratio(pal.ink_on_accent, pal.accent_fill) >= 4.5);
+            assert!(contrast_ratio(pal.ink_on_accent, pal.danger_fill) >= 4.5);
+            assert!(contrast_ratio(pal.ok_ink, pal.ok_fill) >= 4.5);
+            assert!(contrast_ratio(pal.warn_ink, pal.warn_fill) >= 4.5);
+            assert!(contrast_ratio(pal.danger_ink, pal.danger_soft) >= 4.5);
         }
     }
 
     #[test]
     fn oklab_interpolation_is_smooth_and_exact_at_endpoints() {
-        let a = Rgb(16, 22, 36);
-        let b = Rgb(245, 247, 250);
+        let a = Rgb(24, 23, 22);
+        let b = Rgb(245, 240, 230);
         assert_eq!(lerp_oklab(a, b, 0.0), a);
         assert_eq!(lerp_oklab(a, b, 1.0), b);
         let mid = lerp_oklab(a, b, 0.5);

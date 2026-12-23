@@ -1,12 +1,13 @@
 //! Pure onboarding views (Welcome & Guided Setup Checklist) + shared utility header.
 
+use super::brand::{NekoPose, natural_blink_envelope};
 use super::color::{Palette, Rgb};
 use super::deck_view::{HitTarget, TextAlign, TextSink, TextStyle, draw_focus_ring, scale_px};
 use super::i18n::deck_strings;
 use super::state::{BtnId, DeckModel};
 use super::surface::{RectI, Surface};
 use super::svg::{self, Icon};
-use super::wave::{OrbMood, draw_aura_orb};
+use super::wave::{OrbCenter, OrbMood, draw_aura_orb};
 
 /// Top utility pill cluster (`VI/EN` + `Sun/Moon`) shared quietly across all views.
 pub fn paint_utility_header(
@@ -120,7 +121,10 @@ pub fn paint_welcome(
         m.orb_phase,
         0.52,
         OrbMood::Acoustic,
-        Some(Icon::Mic),
+        OrbCenter::Neko {
+            pose: NekoPose::Peek,
+            blink: natural_blink_envelope(m.orb_phase),
+        },
         pal,
     );
 

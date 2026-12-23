@@ -13,11 +13,10 @@ fn main() {
         println!("cargo:rerun-if-changed=build.rs");
         println!("cargo:rustc-cdylib-link-arg=/DEF:{manifest_dir}\\audioguard_vst.def");
 
-        // Procedurally generate bespoke multi-resolution AudioGuard icon (16/32/48/64 px)
-        // inside OUT_DIR so zero binary assets ever enter Git source control.
+        // Procedurally generate 8-resolution AudioGuard x The Wiii Lab Neko Peek icon
+        // (16, 20, 24, 32, 48, 64, 128 px DIB + 256 px PNG) inside OUT_DIR — zero binary files in Git.
         let ico_path = out_dir.join("audioguard.ico");
-        let ico_bytes = build_audioguard_ico();
-        fs::write(&ico_path, ico_bytes).expect("write audioguard.ico");
+        fs::write(&ico_path, build_audioguard_ico()).expect("write audioguard.ico");
 
         let manifest_path = out_dir.join("audioguard.manifest");
         fs::write(&manifest_path, WINDOWS_MANIFEST).expect("write audioguard.manifest");
@@ -160,139 +159,405 @@ fn find_rc_exe() -> Option<PathBuf> {
     None
 }
 
-/// Builds a multi-resolution 32-bit BGRA Windows ICO (16, 32, 48, 64 px) showing
-/// AudioGuard's obsidian disc, glowing sapphire harmonic ring, and centered condenser mic.
 #[cfg(target_env = "msvc")]
 fn build_audioguard_ico() -> Vec<u8> {
-    let sizes: &[u32] = &[16, 32, 48, 64];
-    let mut images: Vec<(u32, Vec<u8>)> = Vec::with_capacity(sizes.len());
-    for &sz in sizes {
-        images.push((sz, render_ico_dib(sz)));
+    let polys = NekoPolys::build();
+    let dib_sizes: &[u32] = &[16, 20, 24, 32, 48, 64, 128];
+    let mut entries: Vec<(u32, Vec<u8>)> = Vec::with_capacity(dib_sizes.len() + 1);
+    for &sz in dib_sizes {
+        let rgba = render_brand_rgba(sz, &polys);
+        entries.push((sz, encode_ico_dib(sz, &rgba)));
     }
+    // 256x256 PNG-in-ICO entry for crisp Windows 11 Extra Large Explorer & Installer icons
+    let rgba256 = render_brand_rgba(256, &polys);
+    entries.push((256, encode_png_rgba(256, 256, &rgba256)));
 
-    let count = images.len() as u16;
+    let count = entries.len() as u16;
     let mut out = Vec::new();
-    // ICONDIR header
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
 
     let mut offset = 6u32 + u32::from(count) * 16;
-    for &(sz, ref data) in &images {
+    for &(sz, ref data) in &entries {
         let dim = if sz >= 256 { 0u8 } else { sz as u8 };
-        out.push(dim);
-        out.push(dim);
-        out.push(0); // color count
-        out.push(0); // reserved
-        out.extend_from_slice(&1u16.to_le_bytes()); // planes
-        out.extend_from_slice(&32u16.to_le_bytes()); // bpp
+        out.extend_from_slice(&[dim, dim, 0, 0]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&offset.to_le_bytes());
         offset += data.len() as u32;
     }
-    for (_, data) in images {
+    for (_, data) in entries {
         out.extend_from_slice(&data);
     }
     out
 }
 
 #[cfg(target_env = "msvc")]
-fn render_ico_dib(sz: u32) -> Vec<u8> {
+struct NekoPolys {
+    tail_back: Vec<(f32, f32)>,
+    body: Vec<(f32, f32)>,
+    tail_front: Vec<(f32, f32)>,
+}
+
+#[cfg(target_env = "msvc")]
+impl NekoPolys {
+    fn build() -> Self {
+        Self {
+            tail_back: parse_cubics(
+                "M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z",
+            ),
+            body: parse_cubics(
+                "M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z",
+            ),
+            tail_front: parse_cubics(
+                "M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z",
+            ),
+        }
+    }
+}
+
+/// Renders top-down RGBA (`[r,g,b,a]`) of the AudioGuard x The Wiii Lab squircle app icon:
+/// warm charcoal squircle (#242424), Sky-Cobalt outer acoustic shield arc, and exact
+/// 4x4-SSAA canonical Neko Peek on-dark mark (`BRAND_SYSTEM.md`).
+#[cfg(target_env = "msvc")]
+fn render_brand_rgba(sz: u32, polys: &NekoPolys) -> Vec<u8> {
     let n = sz as usize;
-    let and_stride = (n.div_ceil(32)) * 4;
+    let mut out = vec![0u8; n * n * 4];
+    let half = sz as f32 * 0.5;
+    let inv = 1.0 / (sz as f32 * 0.465);
+
+    // 1. Warm Charcoal squircle + delicate Sky-Cobalt acoustic shield rim
+    for y in 0..n {
+        let ny = (y as f32 + 0.5 - half) * inv;
+        for x in 0..n {
+            let nx = (x as f32 + 0.5 - half) * inv;
+            let sq = (nx.abs().powf(4.4) + ny.abs().powf(4.4)).powf(1.0 / 4.4);
+            let edge_cov = ((1.0 - sq) * (sz as f32 * 0.44) + 0.5).clamp(0.0, 1.0);
+            if edge_cov <= 0.002 {
+                continue;
+            }
+            // Warm charcoal studio depth with subtle vertical sheen
+            let sheen = (0.5 - ny * 0.5).clamp(0.0, 1.0);
+            let mut r = 32.0 + sheen * 11.0;
+            let mut g = 31.0 + sheen * 10.0;
+            let mut b = 30.0 + sheen * 10.0;
+
+            // Subtle Sky (#BBDDF2) -> Cobalt acoustic rim framing the squircle
+            let rim_d = (sq - 0.945).abs();
+            let rim_w = (0.048 + 1.1 / sz as f32).min(0.11);
+            let rim = (1.0 - rim_d / rim_w).clamp(0.0, 1.0);
+            if rim > 0.0 {
+                let sky_t = (0.5 + 0.5 * (nx * 0.7 - ny * 0.7)).clamp(0.0, 1.0);
+                let rr = 78.0 * (1.0 - sky_t) + 187.0 * sky_t;
+                let gg = 142.0 * (1.0 - sky_t) + 221.0 * sky_t;
+                let bb = 243.0 * (1.0 - sky_t) + 242.0 * sky_t;
+                let ra = rim * rim * 0.78;
+                r = r * (1.0 - ra) + rr * ra;
+                g = g * (1.0 - ra) + gg * ra;
+                b = b * (1.0 - ra) + bb * ra;
+            }
+
+            let idx = (y * n + x) * 4;
+            out[idx] = r.round().clamp(0.0, 255.0) as u8;
+            out[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+            out[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
+            out[idx + 3] = (edge_cov * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    // 2. Canonical Neko Peek on-dark mark with >= 1 eye-width clear space (`scale = 0.76`)
+    let scale = (sz as f32 * 0.76) / 256.0;
+    let ox = half - 128.0 * scale;
+    let oy = half - 128.0 * scale;
+    paint_poly_rgba(
+        &mut out,
+        n,
+        &polys.tail_back,
+        ox,
+        oy,
+        scale,
+        [0x66, 0x63, 0x63],
+    );
+    paint_poly_rgba(&mut out, n, &polys.body, ox, oy, scale, [0xF5, 0xF0, 0xE6]);
+    paint_poly_rgba(
+        &mut out,
+        n,
+        &polys.tail_front,
+        ox,
+        oy,
+        scale,
+        [0x85, 0x80, 0x80],
+    );
+    paint_ellipse_rgba(
+        &mut out,
+        n,
+        ox + 111.0 * scale,
+        oy + 103.0 * scale,
+        10.0 * scale,
+        15.0 * scale,
+        [0x2A, 0x29, 0x28],
+    );
+    paint_ellipse_rgba(
+        &mut out,
+        n,
+        ox + 157.0 * scale,
+        oy + 100.0 * scale,
+        10.0 * scale,
+        15.0 * scale,
+        [0x2A, 0x29, 0x28],
+    );
+    out
+}
+
+#[cfg(target_env = "msvc")]
+fn paint_poly_rgba(
+    rgba: &mut [u8],
+    n: usize,
+    poly: &[(f32, f32)],
+    ox: f32,
+    oy: f32,
+    scale: f32,
+    col: [u8; 3],
+) {
+    let inv_s = 1.0 / scale;
+    let mut xs = Vec::with_capacity(16);
+    for y in 0..n {
+        for x in 0..n {
+            let idx = (y * n + x) * 4;
+            if rgba[idx + 3] == 0 {
+                continue;
+            }
+            let mut hits = 0u8;
+            for &sy in &[0.125f32, 0.375, 0.625, 0.875] {
+                let py = (y as f32 + sy - oy) * inv_s;
+                xs.clear();
+                let mut prev = poly[poly.len() - 1];
+                for &curr in poly {
+                    if (prev.1 <= py && curr.1 > py) || (curr.1 <= py && prev.1 > py) {
+                        let t = (py - prev.1) / (curr.1 - prev.1);
+                        xs.push(ox + (prev.0 + t * (curr.0 - prev.0)) * scale);
+                    }
+                    prev = curr;
+                }
+                if xs.len() < 2 {
+                    continue;
+                }
+                xs.sort_unstable_by(f32::total_cmp);
+                for &sx in &[0.125f32, 0.375, 0.625, 0.875] {
+                    let px = x as f32 + sx;
+                    for pair in xs.chunks_exact(2) {
+                        if px >= pair[0] && px <= pair[1] {
+                            hits += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            if hits > 0 {
+                let a = hits as f32 / 16.0;
+                let inv = 1.0 - a;
+                for c in 0..3 {
+                    rgba[idx + c] = (rgba[idx + c] as f32 * inv + col[c] as f32 * a).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_env = "msvc")]
+fn paint_ellipse_rgba(rgba: &mut [u8], n: usize, cx: f32, cy: f32, rx: f32, ry: f32, col: [u8; 3]) {
+    let rx = rx.max(0.55);
+    let ry = ry.max(0.55);
+    let aa_s = rx.min(ry);
+    let x0 = ((cx - rx - 1.5).floor() as i32).max(0) as usize;
+    let x1 = ((cx + rx + 1.5).ceil() as i32).min(n as i32 - 1) as usize;
+    let y0 = ((cy - ry - 1.5).floor() as i32).max(0) as usize;
+    let y1 = ((cy + ry + 1.5).ceil() as i32).min(n as i32 - 1) as usize;
+    for y in y0..=y1 {
+        let ny = (y as f32 + 0.5 - cy) / ry;
+        for x in x0..=x1 {
+            let nx = (x as f32 + 0.5 - cx) / rx;
+            let cov = ((1.0 - (nx * nx + ny * ny).sqrt()) * aa_s + 0.5).clamp(0.0, 1.0);
+            if cov > 0.002 {
+                let idx = (y * n + x) * 4;
+                let inv = 1.0 - cov;
+                for c in 0..3 {
+                    rgba[idx + c] =
+                        (rgba[idx + c] as f32 * inv + col[c] as f32 * cov).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_env = "msvc")]
+fn parse_cubics(d: &str) -> Vec<(f32, f32)> {
+    let bytes = d.as_bytes();
+    let mut pos = 0usize;
+    let next_num = |p: &mut usize| -> Option<f32> {
+        while *p < bytes.len() && matches!(bytes[*p], b' ' | b',' | b'\t' | b'\n' | b'\r') {
+            *p += 1;
+        }
+        let s = *p;
+        if *p < bytes.len() && matches!(bytes[*p], b'+' | b'-') {
+            *p += 1;
+        }
+        let mut d_ok = false;
+        while *p < bytes.len() && (bytes[*p].is_ascii_digit() || bytes[*p] == b'.') {
+            if bytes[*p].is_ascii_digit() {
+                d_ok = true;
+            }
+            *p += 1;
+        }
+        if !d_ok {
+            *p = s;
+            return None;
+        }
+        std::str::from_utf8(&bytes[s..*p]).ok()?.parse().ok()
+    };
+    let mut pts = Vec::new();
+    let mut cmd = 0u8;
+    let (mut cx, mut cy) = (0.0f32, 0.0f32);
+    while pos < bytes.len() {
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b',' | b'\t' | b'\n' | b'\r') {
+            pos += 1;
+        }
+        if pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
+            cmd = bytes[pos];
+            pos += 1;
+        }
+        match cmd {
+            b'M' => {
+                let (Some(x), Some(y)) = (next_num(&mut pos), next_num(&mut pos)) else {
+                    break;
+                };
+                cx = x;
+                cy = y;
+                pts.push((cx, cy));
+            }
+            b'C' | b'c' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                    next_num(&mut pos),
+                    next_num(&mut pos),
+                    next_num(&mut pos),
+                    next_num(&mut pos),
+                    next_num(&mut pos),
+                    next_num(&mut pos),
+                ) else {
+                    break;
+                };
+                let (p1x, p1y, p2x, p2y, p3x, p3y) = if cmd == b'c' {
+                    (cx + x1, cy + y1, cx + x2, cy + y2, cx + x3, cy + y3)
+                } else {
+                    (x1, y1, x2, y2, x3, y3)
+                };
+                for i in 1..=12 {
+                    let t = i as f32 / 12.0;
+                    let u = 1.0 - t;
+                    pts.push((
+                        u * u * u * cx
+                            + 3.0 * u * u * t * p1x
+                            + 3.0 * u * t * t * p2x
+                            + t * t * t * p3x,
+                        u * u * u * cy
+                            + 3.0 * u * u * t * p1y
+                            + 3.0 * u * t * t * p2y
+                            + t * t * t * p3y,
+                    ));
+                }
+                cx = p3x;
+                cy = p3y;
+            }
+            _ => break,
+        }
+    }
+    pts
+}
+
+#[cfg(target_env = "msvc")]
+fn encode_ico_dib(sz: u32, rgba: &[u8]) -> Vec<u8> {
+    let n = sz as usize;
+    let and_stride = n.div_ceil(32) * 4;
     let pixel_bytes = n * n * 4;
     let and_bytes = and_stride * n;
-
     let mut buf = Vec::with_capacity(40 + pixel_bytes + and_bytes);
-    // BITMAPINFOHEADER (biHeight = 2 * sz per ICO specification)
     buf.extend_from_slice(&40u32.to_le_bytes());
     buf.extend_from_slice(&(sz as i32).to_le_bytes());
     buf.extend_from_slice(&((sz * 2) as i32).to_le_bytes());
     buf.extend_from_slice(&1u16.to_le_bytes());
     buf.extend_from_slice(&32u16.to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    buf.extend_from_slice(&0u32.to_le_bytes());
     buf.extend_from_slice(&((pixel_bytes + and_bytes) as u32).to_le_bytes());
-    buf.extend_from_slice(&0i32.to_le_bytes());
-    buf.extend_from_slice(&0i32.to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes());
-
+    buf.extend_from_slice(&[0u8; 16]);
     let mut and_mask = vec![0u8; and_bytes];
-    let half = sz as f32 * 0.5;
-    let inv = 1.0 / half;
-
-    // Bottom-up BGRA rows
-    for row_idx in 0..n {
-        let y = (n - 1 - row_idx) as f32 + 0.5;
-        let ny = (y - half) * inv; // -1..1
-        for x_idx in 0..n {
-            let x = x_idx as f32 + 0.5;
-            let nx = (x - half) * inv; // -1..1
-            let r = (nx * nx + ny * ny).sqrt();
-            let px_unit = 1.0 / half;
-
-            // Outer obsidian circle with crisp anti-aliased silhouette
-            let outer_cov = ((0.94 - r) / px_unit + 0.5).clamp(0.0, 1.0);
-            if outer_cov <= 0.002 {
-                buf.extend_from_slice(&[0, 0, 0, 0]);
-                and_mask[row_idx * and_stride + (x_idx / 8)] |= 1 << (7 - (x_idx % 8));
-                continue;
-            }
-
-            // Deep obsidian base with subtle cobalt center depth
-            let mut cr = 6.0f32 + (1.0 - r).max(0.0) * 14.0;
-            let mut cg = 11.0f32 + (1.0 - r).max(0.0) * 26.0;
-            let mut cb = 24.0f32 + (1.0 - r).max(0.0) * 58.0;
-
-            // Glowing sapphire harmonic outer ring
-            let ring_d = (r - 0.72).abs();
-            let ring_halo = (1.0 - ring_d / 0.22).clamp(0.0, 1.0).powf(2.4);
-            let ring_core = (1.0 - ring_d / (0.065 + px_unit * 0.6)).clamp(0.0, 1.0);
-            cr += ring_halo * 24.0 + ring_core * 110.0;
-            cg += ring_halo * 130.0 + ring_core * 195.0;
-            cb += ring_halo * 220.0 + ring_core * 255.0;
-
-            // Minimal centered condenser mic capsule & cradle silhouette
-            let cap_dx = (nx.abs() - 0.11).max(0.0);
-            let cap_dy = ((ny + 0.08).abs() - 0.14).max(0.0);
-            let cap_d = (cap_dx * cap_dx + cap_dy * cap_dy).sqrt() - 0.05;
-            let cap_cov = (0.5 - cap_d / px_unit).clamp(0.0, 1.0);
-
-            let cradle_r = (nx * nx + (ny + 0.02) * (ny + 0.02)).sqrt();
-            let cradle_d = if ny >= -0.02 {
-                (cradle_r - 0.26).abs() - 0.036
-            } else {
-                1.0
-            };
-            let cradle_cov = (0.5 - cradle_d / px_unit).clamp(0.0, 1.0);
-
-            let stem_cov = if (0.24..=0.40).contains(&ny) {
-                (0.5 - (nx.abs() - 0.034) / px_unit).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let base_cov = if nx.abs() <= 0.17 {
-                (0.5 - ((ny - 0.40).abs() - 0.034) / px_unit).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mic = cap_cov.max(cradle_cov).max(stem_cov).max(base_cov);
-            if mic > 0.0 {
-                cr = cr * (1.0 - mic) + 244.0 * mic;
-                cg = cg * (1.0 - mic) + 249.0 * mic;
-                cb = cb * (1.0 - mic) + 255.0 * mic;
-            }
-
-            let alpha = (outer_cov * 255.0).round().clamp(0.0, 255.0) as u8;
-            buf.push(cb.clamp(0.0, 255.0) as u8);
-            buf.push(cg.clamp(0.0, 255.0) as u8);
-            buf.push(cr.clamp(0.0, 255.0) as u8);
-            buf.push(alpha);
-            if alpha < 128 {
-                and_mask[row_idx * and_stride + (x_idx / 8)] |= 1 << (7 - (x_idx % 8));
+    for row in 0..n {
+        let src_y = n - 1 - row;
+        for x in 0..n {
+            let s = (src_y * n + x) * 4;
+            let (r, g, b, a) = (rgba[s], rgba[s + 1], rgba[s + 2], rgba[s + 3]);
+            buf.extend_from_slice(&[b, g, r, a]);
+            if a < 128 {
+                and_mask[row * and_stride + (x / 8)] |= 1 << (7 - (x % 8));
             }
         }
     }
     buf.extend_from_slice(&and_mask);
     buf
+}
+
+/// Pure-Rust RFC 1950 zlib-stored PNG encoder (zero external crate deps) for 256x256 ICO frame.
+#[cfg(target_env = "msvc")]
+fn encode_png_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
+    for y in 0..h as usize {
+        raw.push(0); // filter type 0 (None)
+        let row_s = y * w as usize * 4;
+        raw.extend_from_slice(&rgba[row_s..row_s + w as usize * 4]);
+    }
+    let mut z = Vec::with_capacity(raw.len() + 64);
+    z.extend_from_slice(&[0x78, 0x01]); // zlib header (no compression)
+    let mut s1 = 1u32;
+    let mut s2 = 0u32;
+    for &b in &raw {
+        s1 = (s1 + u32::from(b)) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    let chunks: Vec<&[u8]> = raw.chunks(65535).collect();
+    for (i, ch) in chunks.iter().enumerate() {
+        z.push(u8::from(i + 1 == chunks.len()));
+        let len = ch.len() as u16;
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(ch);
+    }
+    z.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+
+    let mut png = Vec::with_capacity(z.len() + 64);
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    write_png_chunk(&mut png, b"IHDR", &ihdr);
+    write_png_chunk(&mut png, b"IDAT", &z);
+    write_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+#[cfg(target_env = "msvc")]
+fn write_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(data);
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in tag.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let m = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & m);
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
 }

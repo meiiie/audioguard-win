@@ -3,16 +3,17 @@
 #![windows_subsystem = "windows"]
 
 use audioguard_vst::setup_core::{SetupArgs, run_pipeline};
+use audioguard_vst::ui::brand::{NekoPose, natural_blink_envelope};
 use audioguard_vst::ui::color::{Palette, ThemePref};
-use audioguard_vst::ui::deck_view::{TextAlign, scale_px};
+use audioguard_vst::ui::deck_view::{TextAlign, TextStyle, scale_px};
 use audioguard_vst::ui::i18n::setup_strings;
 use audioguard_vst::ui::state::{SetupMotion, SetupSnapshot};
 use audioguard_vst::ui::surface::{RectI, Surface};
 use audioguard_vst::ui::svg::{self, Icon};
-use audioguard_vst::ui::wave::{OrbMood, draw_aura_orb};
+use audioguard_vst::ui::wave::{OrbCenter, OrbMood, draw_aura_orb};
 use audioguard_vst::win_platform::{
-    apply_dwm_window_chrome, detect_os_lang, detect_os_light_theme, draw_gdi_text,
-    query_reduced_motion, wide,
+    FontCache, RetainedDib, apply_dwm_window_chrome, detect_os_lang, detect_os_light_theme,
+    draw_with_hfont, query_reduced_motion, wide,
 };
 
 use std::cell::RefCell;
@@ -24,9 +25,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY,
-    SelectObject,
+    BeginPaint, BitBlt, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -67,6 +66,8 @@ struct SetupShell {
     reduced_motion: bool,
     hover: Option<SetupBtn>,
     dpi: u32,
+    dib: RetainedDib,
+    fonts: FontCache,
 }
 
 thread_local! {
@@ -235,23 +236,27 @@ fn paint_setup(sh: &SetupShell, hdc: HDC, px: &mut [u32], w: i32, h: i32) {
     };
     surf.fill_circle(sc(20) as f32, sc(25) as f32, 3.4 * s, dot_col, 0.94);
 
-    let (mood, glyph) = if snap.is_failed() {
-        (OrbMood::Error, Icon::X)
+    // BRAND_SYSTEM.md §6: Peek while active/error (never a sad face!), Mochi when Ready
+    let (mood, pose) = if snap.is_failed() {
+        (OrbMood::Error, NekoPose::Peek)
     } else if snap.is_finished() {
-        (OrbMood::Success, Icon::Check)
+        (OrbMood::Success, NekoPose::Mochi)
     } else {
-        (OrbMood::Acoustic, Icon::Mic)
+        (OrbMood::Acoustic, NekoPose::Peek)
     };
     draw_aura_orb(
         &mut surf,
         w as f32 * 0.5,
         sc(90) as f32,
-        40.0 * s,
+        42.0 * s,
         s,
         sh.motion.orb_phase,
         0.55,
         mood,
-        Some(glyph),
+        OrbCenter::Neko {
+            pose,
+            blink: natural_blink_envelope(sh.motion.orb_phase),
+        },
         &pal,
     );
 
@@ -333,29 +338,26 @@ fn paint_setup(sh: &SetupShell, hdc: HDC, px: &mut [u32], w: i32, h: i32) {
 
     let title = snap.localized_title(sh.motion.lang);
     let sub = snap.localized_subtitle(sh.motion.lang);
-    draw_gdi_text(
+    let fc = &sh.fonts;
+    draw_with_hfont(
         hdc,
         strs.brand,
         RectI::new(sc(30), sc(12), sc(240), sc(38)),
-        sc(12),
-        500,
-        "Segoe UI Variable Text",
+        fc.get(TextStyle::MicroBold),
         pal.ink_muted,
         TextAlign::Left,
         false,
     );
-    draw_gdi_text(
+    draw_with_hfont(
         hdc,
         sh.motion.lang.code(),
         lang_r,
-        sc(11),
-        600,
-        "Segoe UI Variable Text",
+        fc.get(TextStyle::MicroBold),
         ic_col(SetupBtn::Lang, false),
         TextAlign::Center,
         false,
     );
-    draw_gdi_text(
+    draw_with_hfont(
         hdc,
         title,
         RectI::new(
@@ -364,9 +366,7 @@ fn paint_setup(sh: &SetupShell, hdc: HDC, px: &mut [u32], w: i32, h: i32) {
             w - sc(24),
             if snap.is_failed() { sc(182) } else { sc(190) },
         ),
-        sc(20),
-        600,
-        "Segoe UI Variable Display",
+        fc.get(TextStyle::TitleMd),
         if snap.is_failed() {
             pal.danger_ink
         } else {
@@ -376,7 +376,7 @@ fn paint_setup(sh: &SetupShell, hdc: HDC, px: &mut [u32], w: i32, h: i32) {
         false,
     );
     if !sub.is_empty() {
-        draw_gdi_text(
+        draw_with_hfont(
             hdc,
             sub,
             RectI::new(
@@ -389,9 +389,7 @@ fn paint_setup(sh: &SetupShell, hdc: HDC, px: &mut [u32], w: i32, h: i32) {
                     h - sc(16)
                 },
             ),
-            sc(12),
-            400,
-            "Segoe UI Variable Text",
+            fc.get(TextStyle::Body),
             pal.ink_secondary,
             TextAlign::Center,
             true,
@@ -400,25 +398,21 @@ fn paint_setup(sh: &SetupShell, hdc: HDC, px: &mut [u32], w: i32, h: i32) {
     if snap.is_failed() {
         let (ec, el) = error_rects(w, h, dpi, snap.has_log);
         if let Some(lr) = el {
-            draw_gdi_text(
+            draw_with_hfont(
                 hdc,
                 strs.btn_open_log,
                 lr,
-                sc(12),
-                600,
-                "Segoe UI Variable Text",
+                fc.get(TextStyle::Control),
                 pal.ink_secondary,
                 TextAlign::Center,
                 false,
             );
         }
-        draw_gdi_text(
+        draw_with_hfont(
             hdc,
             strs.btn_close,
             ec,
-            sc(12),
-            600,
-            "Segoe UI Variable Text",
+            fc.get(TextStyle::Control),
             pal.ink_primary,
             TextAlign::Center,
             false,
@@ -600,46 +594,18 @@ unsafe extern "system" fn setup_wnd_proc(
             let cw = (rc.right - rc.left).max(1);
             let ch = (rc.bottom - rc.top).max(1);
             SHELL.with(|c| {
-                if let Some(sh) = c.borrow().as_ref() {
-                    let bmi = BITMAPINFO {
-                        bmiHeader: BITMAPINFOHEADER {
-                            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                            biWidth: cw,
-                            biHeight: -ch,
-                            biPlanes: 1,
-                            biBitCount: 32,
-                            biCompression: BI_RGB,
-                            biSizeImage: 0,
-                            biXPelsPerMeter: 0,
-                            biYPelsPerMeter: 0,
-                            biClrUsed: 0,
-                            biClrImportant: 0,
-                        },
-                        bmiColors: [unsafe { std::mem::zeroed() }],
-                    };
-                    let mut bits: *mut std::ffi::c_void = ptr::null_mut();
-                    unsafe {
-                        let mem = CreateCompatibleDC(hdc);
-                        let bmp = CreateDIBSection(
-                            hdc,
-                            &bmi,
-                            DIB_RGB_COLORS,
-                            &mut bits,
-                            ptr::null_mut(),
-                            0,
-                        );
-                        if !bmp.is_null() && !bits.is_null() {
-                            let old = SelectObject(mem, bmp);
-                            let px = std::slice::from_raw_parts_mut(
-                                bits as *mut u32,
-                                (cw * ch) as usize,
-                            );
-                            paint_setup(sh, mem, px, cw, ch);
-                            BitBlt(hdc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-                            SelectObject(mem, old);
-                            DeleteObject(bmp);
+                if let Some(sh) = c.borrow_mut().as_mut() {
+                    sh.fonts.ensure_dpi(sh.dpi);
+                    if sh.dib.ensure(hdc, cw, ch) {
+                        sh.dib.flush_gdi();
+                        let mem_dc = sh.dib.dc;
+                        let bits = sh.dib.bits;
+                        if !bits.is_null() {
+                            let px =
+                                unsafe { std::slice::from_raw_parts_mut(bits, (cw * ch) as usize) };
+                            paint_setup(sh, mem_dc, px, cw, ch);
+                            unsafe { BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY) };
                         }
-                        DeleteDC(mem);
                     }
                 }
             });
@@ -742,6 +708,8 @@ fn run_gui(args: SetupArgs) {
         reduced_motion: query_reduced_motion(),
         hover: None,
         dpi,
+        dib: RetainedDib::default(),
+        fonts: FontCache::new(dpi),
     };
     SHELL.with(|c| *c.borrow_mut() = Some(shell));
 

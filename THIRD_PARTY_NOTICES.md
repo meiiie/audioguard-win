@@ -13,6 +13,7 @@ Tài liệu này liệt kê các thư viện và mô hình mà AudioGuard-Win d�
 | clap, serde, windows-sys | CLI, cấu hình, Win32 | MIT hoặc Apache-2.0 |
 | Lucide Icons (path SVG 24×24 nhúng trong `vst/src/ui/svg.rs`) | Biểu tượng giao diện vector | ISC |
 | SiriWave iOS9 envelope math (tham khảo toán học đường bao trong `vst/src/ui/wave.rs`) | Mô hình hóa sóng thể tích | MIT |
+| The Wiii Lab — Neko Peek Brand Mark (`the-wiii-lab/.github`, `meiiie/wiii`, nhúng chuẩn vector trong `vst/src/ui/brand.rs` & `vst/build.rs`) | Biểu trưng đội ngũ & biểu tượng ứng dụng 8 độ phân giải | The Wiii Lab Brand System |
 
 ## Mô hình (tải về khi cài, không đóng gói sẵn)
 

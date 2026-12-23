@@ -1,5 +1,6 @@
 //! Pure `#![forbid(unsafe_code)]` Control surface & Layered Corner HUD compositor.
 
+use super::brand::{NekoPose, draw_neko_mark, natural_blink_envelope};
 use super::color::{Palette, Rgb};
 use super::deck_onboarding::{paint_setup, paint_utility_header, paint_welcome};
 use super::i18n::deck_strings;
@@ -198,6 +199,34 @@ fn paint_control(
         &m.wave,
         wave_mode,
         pal,
+    );
+
+    // Signature The Wiii Lab Charcoal Atelier micro-Neko medallion (AAA contrast on BOTH Dark & Light!)
+    let neko_pose = if m.control.muted || !m.control.enabled {
+        NekoPose::Nap
+    } else {
+        NekoPose::Peek
+    };
+    let neko_cx = stage_r.left as f32 + 25.0 * s;
+    let neko_cy = stage_r.top as f32 + 24.0 * s;
+    let neko_ring = if m.control.muted {
+        pal.danger_accent
+    } else if !m.control.enabled {
+        pal.warn_accent
+    } else {
+        pal.wave_cobalt
+    };
+    surf.fill_circle(neko_cx, neko_cy, 14.5 * s, neko_ring, 0.55);
+    surf.fill_circle(neko_cx, neko_cy, 13.2 * s, Rgb(36, 36, 36), 0.98);
+    draw_neko_mark(
+        surf,
+        neko_cx,
+        neko_cy,
+        22.0 * s,
+        true,
+        neko_pose,
+        natural_blink_envelope(m.orb_phase),
+        0.98,
     );
 
     let (status_title, status_col, status_sub) = if m.control.muted {

@@ -64,6 +64,8 @@ function Resolve-OrDownloadModels([string]$BaseDir, [string]$BinDir, [string]$Ca
     $candidates = @(
         (Join-Path $BinDir 'll'),
         (Join-Path $BaseDir 'll'),
+        (Join-Path $CacheRoot 'll'),
+        (Join-Path $CacheRoot 'll_cache'),
         (Join-Path $BaseDir '..\assets\ll'),
         (Join-Path $BaseDir 'assets\ll')
     )

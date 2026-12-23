@@ -38,7 +38,7 @@ powershell -ExecutionPolicy Bypass -File tools/setup.ps1
 .\AudioGuard.cmd
 ```
 
-To install the standalone physical-microphone VST2 plugin and desktop control app directly on Windows x64 (no Rust compiler or VB-CABLE required), download **`AudioGuardSetup.exe`** (`1.16 MB` 1-click GUI installer) or **`AudioGuard-0.1.0-win-x64.msi`** (`728 KB` WiX v5 MSI) from [GitHub Releases](https://github.com/meiiie/audioguard-win/releases/latest), or run the 1-line PowerShell installer:
+To install the standalone physical-microphone VST2 plugin and desktop control app directly on Windows x64 (no Rust compiler or VB-CABLE required), download **`AudioGuardSetup.exe`** (`~1.72 MB` 1-click GUI installer) or **`AudioGuard-0.1.0-win-x64.msi`** (`~1.14 MB` WiX v5 MSI) from [GitHub Releases](https://github.com/meiiie/audioguard-win/releases/latest), or run the 1-line PowerShell installer:
 
 ```powershell
 irm https://raw.githubusercontent.com/meiiie/audioguard-win/main/vst/quick_install.ps1 | iex

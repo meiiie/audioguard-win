@@ -1,30 +1,21 @@
-//! SOTA Acoustic Physics Renderers:
-//! - ElevenLabs / LiveKit-inspired 2D fBm volumetric iridescent acoustic aura orb
-//! - Kopiro / Apple SiriWave-9 deterministic multi-lobe volumetric mirrored ribbon
+//! SOTA Zero-Allocation Acoustic Physics Renderers (`#![forbid(unsafe_code)]`):
+//! - O(1)-per-pixel Analytical Polar Harmonic SDF + Liquid Glass Acoustic Shield Medallion
+//!   framing The Wiii Lab's canonical Neko Peek (or Lucide SVG glyph).
+//! - Hybrid The Wiii Lab calibrated vertical spectrum bars + Kopiro/Apple SiriWave-9
+//!   volumetric mirrored ribbons with linear-light & optical-ink dual-theme rendering.
 
 use std::f32::consts::TAU;
 
+use super::brand::{NekoPose, draw_neko_mark};
 use super::color::{Palette, Rgb};
 pub use super::surface::{RectI, Surface};
 use super::svg::{self, Icon};
 
 #[inline]
-fn dist_seg(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let l2 = dx * dx + dy * dy;
-    if l2 <= 1e-6 {
-        return (px - x0).hypot(py - y0);
-    }
-    let t = (((px - x0) * dx + (py - y0) * dy) / l2).clamp(0.0, 1.0);
-    (px - (x0 + t * dx)).hypot(py - (y0 + t * dy))
-}
-
-#[inline]
 fn hash2(ix: i32, iy: i32) -> f32 {
     let mut n = (ix.wrapping_mul(374_761_393)).wrapping_add(iy.wrapping_mul(668_265_263));
     n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
-    ((n ^ (n >> 16)) as u32 & 0x00FF_FFFF) as f32 / 16_777_215.0
+    ((n ^ (n >> 16)) as u32 & 0x00FF_FFFF) as f32 * (1.0 / 16_777_215.0)
 }
 
 #[inline]
@@ -42,12 +33,10 @@ fn noise2(x: f32, y: f32) -> f32 {
     (a + (b - a) * ux) + ((c - a) + (a - b - c + d) * ux) * uy
 }
 
-/// Smooth 3-octave deterministic fBm field (liquid optical glass, zero cloudy speckle).
+/// Fast 2-octave smooth optical fluid noise (zero powf, zero banding with Bayer dither).
 #[inline]
-fn fbm2(x: f32, y: f32) -> f32 {
-    0.68 * noise2(x, y)
-        + 0.24 * noise2(x * 1.92 + 11.7, y * 1.92 - 7.3)
-        + 0.08 * noise2(x * 3.65 - 4.1, y * 3.65 + 19.2)
+fn fluid_noise2(x: f32, y: f32) -> f32 {
+    0.72 * noise2(x, y) + 0.28 * noise2(x * 1.95 + 11.7, y * 1.95 - 7.3)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +47,15 @@ pub enum OrbMood {
     Error,
 }
 
-/// Volumetric iridescent fluid acoustic sphere with Fresnel rim, continuous-SDF orbital
-/// rings, and centered Lucide 24x24 vector SVG glyph.
+#[derive(Debug, Clone, Copy)]
+pub enum OrbCenter {
+    None,
+    Icon(Icon),
+    Neko { pose: NekoPose, blink: f32 },
+}
+
+/// Zero-allocation O(1)-per-pixel Liquid Glass Acoustic Shield Medallion with exact
+/// analytical polar harmonic rings (`d = |r - R(theta)| / sqrt(1 + (R'/R)^2)`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_aura_orb(
     surf: &mut Surface<'_>,
@@ -70,7 +66,7 @@ pub fn draw_aura_orb(
     phase: f32,
     energy: f32,
     mood: OrbMood,
-    center_icon: Option<Icon>,
+    center: OrbCenter,
     pal: &Palette,
 ) {
     let energy = energy.clamp(0.0, 1.0);
@@ -101,172 +97,246 @@ pub fn draw_aura_orb(
         ),
     };
 
-    let outer_pad = radius * 0.42 + 6.0 * scale;
-    let x0 = ((cx - radius - outer_pad).floor() as i32).max(0);
-    let x1 = ((cx + radius + outer_pad).ceil() as i32).min(surf.w - 1);
-    let y0 = ((cy - radius - outer_pad).floor() as i32).max(0);
-    let y1 = ((cy + radius + outer_pad).ceil() as i32).min(surf.h - 1);
-
-    let t_x = phase.cos() * 0.85;
-    let t_y = phase.sin() * 0.85;
-    let light_mode = pal.light_factor > 0.5;
-
-    for y in y0..=y1 {
-        let dy = (y as f32 + 0.5 - cy) / radius;
-        for x in x0..=x1 {
-            let dx = (x as f32 + 0.5 - cx) / radius;
-            let r = dx.hypot(dy);
-            if r > 1.44 {
-                continue;
-            }
-            if r >= 0.96 {
-                let fall = (1.0 - (r - 0.96) / 0.48).clamp(0.0, 1.0);
-                let halo_a = fall * fall * fall * (0.24 + 0.14 * energy);
-                if light_mode {
-                    surf.blend(x, y, c_primary, halo_a * 0.52);
-                } else {
-                    surf.screen(x, y, c_primary, halo_a * 0.85);
-                }
-            }
-            if r <= 1.02 {
-                let edge_aa = ((1.01 - r) * radius * 0.9).clamp(0.0, 1.0);
-                if edge_aa <= 0.002 {
-                    continue;
-                }
-                let z = (1.0 - (r * r).min(1.0)).sqrt();
-                let u = dx * (1.18 - 0.22 * z) + t_x * 0.42;
-                let v = dy * (1.18 - 0.22 * z) + t_y * 0.42;
-                let f1 = fbm2(u * 1.25 + phase * 0.20, v * 1.25 - phase * 0.16);
-                let f2 = fbm2(
-                    u * 1.65 - phase * 0.18 + f1 * 0.85,
-                    v * 1.65 + phase * 0.21 - f1 * 0.75,
-                );
-                let blend12 = c_primary.lerp_srgb(c_secondary, f1);
-                let fluid_col = blend12.lerp_srgb(c_tertiary, (f2 * 0.82).clamp(0.0, 1.0));
-                let fresnel = (1.0 - z).powf(2.4);
-                let spec_d = (dx + 0.32).hypot(dy + 0.36);
-                let spec = (1.0 - spec_d / 0.62).clamp(0.0, 1.0).powf(2.8);
-
-                if light_mode {
-                    let depth = 0.14 + 0.34 * f2 + 0.42 * fresnel;
-                    surf.blend(x, y, pal.bg_surface, edge_aa * 0.78);
-                    surf.blend(x, y, fluid_col, edge_aa * depth * (0.76 + 0.20 * energy));
-                    if spec > 0.01 {
-                        surf.blend(x, y, Rgb(255, 255, 255), edge_aa * spec * 0.64);
-                    }
-                } else {
-                    let depth = 0.18 + 0.30 * f2 + 0.48 * fresnel;
-                    surf.blend(x, y, pal.bg_surface, edge_aa * 0.60);
-                    surf.screen(x, y, fluid_col, edge_aa * depth * (0.80 + 0.20 * energy));
-                    if spec > 0.01 {
-                        surf.screen(x, y, c_core, edge_aa * spec * 0.46);
-                    }
-                }
-            }
-        }
-    }
-
     let wob_amp = if matches!(mood, OrbMood::Success | OrbMood::Error) {
         0.0
     } else {
-        (2.4 + 3.8 * energy) * scale
+        (2.1 + 3.2 * energy) * scale
     };
-    let loops = [
-        (1.01f32, 1.0f32, 0.0f32, c_primary, 0.90f32),
-        (0.95, -1.0, 2.1, c_tertiary, 0.56),
-    ];
-    const SEGS: usize = 96;
-    let mut pts = [(0.0f32, 0.0f32); SEGS + 1];
     let halo_r = 5.5 * scale;
-    let bpad = (radius * 1.15 + wob_amp + halo_r).ceil() as i32;
-    let bx0 = (cx as i32 - bpad).max(0);
-    let by0 = (cy as i32 - bpad).max(0);
-    let bx1 = (cx as i32 + bpad).min(surf.w - 1);
-    let by1 = (cy as i32 + bpad).min(surf.h - 1);
-    let bw = (bx1 - bx0 + 1).max(1);
-    let bh = (by1 - by0 + 1).max(1);
-    let mut dist = vec![halo_r + 2.0; (bw * bh) as usize];
+    let outer_r = (radius * 1.38 + wob_amp + halo_r).max(radius * 1.40);
+    let x0 = ((cx - outer_r).floor() as i32).max(0);
+    let x1 = ((cx + outer_r).ceil() as i32).min(surf.w - 1);
+    let y0 = ((cy - outer_r).floor() as i32).max(0);
+    let y1 = ((cy + outer_r).ceil() as i32).min(surf.h - 1);
 
-    for (rm, dir, off, col, inten) in loops {
-        for (i, pt) in pts.iter_mut().enumerate() {
-            let th = TAU * (i as f32 / SEGS as f32);
-            let w = wob_amp * (2.0 * th + phase * dir + off).sin()
-                + wob_amp * 0.45 * (3.0 * th - phase * 1.3 + off).cos();
-            let rr = radius * rm + w;
-            *pt = (cx + rr * th.cos(), cy + rr * th.sin());
-        }
-        dist.fill(halo_r + 2.0);
-        for seg in pts.windows(2) {
-            let (sx0, sy0) = seg[0];
-            let (sx1, sy1) = seg[1];
-            let p = halo_r + 1.0;
-            let lx0 = ((sx0.min(sx1) - p).floor() as i32 - bx0).max(0);
-            let lx1 = ((sx0.max(sx1) + p).ceil() as i32 - bx0).min(bw - 1);
-            let ly0 = ((sy0.min(sy1) - p).floor() as i32 - by0).max(0);
-            let ly1 = ((sy0.max(sy1) + p).ceil() as i32 - by0).min(bh - 1);
-            for ly in ly0..=ly1 {
-                let py = (by0 + ly) as f32 + 0.5;
-                let row = (ly * bw) as usize;
-                for lx in lx0..=lx1 {
-                    let d = dist_seg((bx0 + lx) as f32 + 0.5, py, sx0, sy0, sx1, sy1);
-                    let cell = &mut dist[row + lx as usize];
-                    if d < *cell {
-                        *cell = d;
-                    }
+    let inv_rad = 1.0 / radius.max(1.0);
+    let inv_halo = 1.0 / halo_r.max(1.0);
+    let core_r = 1.45 * scale;
+    let inv_core = 1.0 / core_r;
+    let ice_r = 0.65 * scale;
+    let inv_ice = 1.0 / ice_r;
+    let t_x = phase.cos() * 0.36;
+    let t_y = phase.sin() * 0.36;
+    let light_mode = pal.light_factor > 0.5;
+    let has_neko = matches!(center, OrbCenter::Neko { .. });
+    // Precompute harmonic phase rotations ONCE outside pixel loop (eliminates ~120k trig ops/frame!)
+    let (sp1, cp1) = phase.sin_cos();
+    let (sp13, cp13) = (phase * 1.3).sin_cos();
+    let (sp2, cp2) = (2.1 - phase).sin_cos();
+    let (sp12, cp12) = (phase * 1.2 + 2.1).sin_cos();
+    let rim_lo = radius * 0.92 - wob_amp - halo_r;
+    let rim_hi = radius * 1.04 + wob_amp + halo_r;
+    let (p1r, p1g, p1b) = (c_primary.0 as f32, c_primary.1 as f32, c_primary.2 as f32);
+    let (p2r, p2g, p2b) = (
+        c_secondary.0 as f32,
+        c_secondary.1 as f32,
+        c_secondary.2 as f32,
+    );
+    let (p3r, p3g, p3b) = (
+        c_tertiary.0 as f32,
+        c_tertiary.1 as f32,
+        c_tertiary.2 as f32,
+    );
+    let orb_base = if light_mode && has_neko {
+        // Gentle cool-mist porcelain base so Neko's warm Milk (#F5F0E6) ears pop crisply on Light mode
+        pal.bg_track.lerp_srgb(c_primary, 0.14)
+    } else {
+        pal.bg_surface
+    };
+    let (sfr, sfg, sfb) = (orb_base.0 as f32, orb_base.1 as f32, orb_base.2 as f32);
+    let (cr_c, cg_c, cb_c) = (c_core.0 as f32, c_core.1 as f32, c_core.2 as f32);
+
+    // Single pass over bounding box: interior liquid glass + outer aura + twin exact polar SDF rings!
+    for y in y0..=y1 {
+        let dy_px = y as f32 + 0.5 - cy;
+        let dy = dy_px * inv_rad;
+        let dy2 = dy * dy;
+        let row_off = (y * surf.w) as usize;
+        for x in x0..=x1 {
+            let dx_px = x as f32 + 0.5 - cx;
+            let dx = dx_px * inv_rad;
+            let r2 = dx * dx + dy2;
+            if r2 > 2.02 {
+                continue;
+            }
+            let r = r2.sqrt();
+            let r_px = r * radius;
+
+            // 1. Soft outer atmospheric glow / ambient shadow
+            if (0.96..1.42).contains(&r) {
+                let fall = (1.0 - (r - 0.96) * (1.0 / 0.46)).max(0.0);
+                let f3 = fall * fall * fall;
+                let a = f3 * (0.20 + 0.12 * energy);
+                if light_mode {
+                    surf.blend(x, y, c_primary, a * 0.45);
+                } else {
+                    surf.screen(x, y, c_primary, a * 0.80);
                 }
             }
-        }
-        for ly in 0..bh {
-            let y = by0 + ly;
-            let row = (ly * bw) as usize;
-            for lx in 0..bw {
-                let d = dist[row + lx as usize];
-                if d >= halo_r {
-                    continue;
+
+            // 2. Sculpted Liquid Glass interior (fused single pixel RMW, calmer behind Neko)
+            if r <= 1.015 {
+                let edge_aa = ((1.01 - r) * radius * 0.95).clamp(0.0, 1.0);
+                if edge_aa > 0.002 {
+                    let z = (1.0 - r2.min(1.0)).sqrt();
+                    let u = dx * (1.16 - 0.20 * z) + t_x;
+                    let v = dy * (1.16 - 0.20 * z) + t_y;
+                    let f1 = fluid_noise2(u * 1.25 + phase * 0.18, v * 1.25 - phase * 0.15);
+                    let f2 = noise2(u * 1.65 - phase * 0.16, v * 1.65 + phase * 0.19);
+                    let f2w = f2 * 0.75;
+                    let fr = (p1r + (p2r - p1r) * f1) * (1.0 - f2w) + p3r * f2w;
+                    let fg = (p1g + (p2g - p1g) * f1) * (1.0 - f2w) + p3g * f2w;
+                    let fb = (p1b + (p2b - p1b) * f1) * (1.0 - f2w) + p3b * f2w;
+                    let one_mz = 1.0 - z;
+                    let fresnel = one_mz * one_mz;
+                    let sdx = dx + 0.32;
+                    let sdy = dy + 0.36;
+                    let spec_d = ((sdx * sdx + sdy * sdy).sqrt() * (1.0 / 0.62)).min(1.0);
+                    let sp = 1.0 - spec_d;
+                    let spec = sp * sp * sp;
+
+                    let fluid_gain = if has_neko { 0.56 } else { 0.90 };
+                    let dst = surf.px[row_off + x as usize];
+                    let mut dr = ((dst >> 16) & 0xFF) as f32;
+                    let mut dg = ((dst >> 8) & 0xFF) as f32;
+                    let mut db = (dst & 0xFF) as f32;
+
+                    if light_mode {
+                        let a_bg = edge_aa * if has_neko { 0.92 } else { 0.86 };
+                        dr = dr * (1.0 - a_bg) + sfr * a_bg;
+                        dg = dg * (1.0 - a_bg) + sfg * a_bg;
+                        db = db * (1.0 - a_bg) + sfb * a_bg;
+                        let a_fl = edge_aa
+                            * (0.10 + 0.24 * f2 + 0.42 * fresnel)
+                            * fluid_gain
+                            * (0.82 + 0.18 * energy);
+                        dr = dr * (1.0 - a_fl) + fr * a_fl;
+                        dg = dg * (1.0 - a_fl) + fg * a_fl;
+                        db = db * (1.0 - a_fl) + fb * a_fl;
+                        if spec > 0.01 {
+                            let a_sp = edge_aa * spec * if has_neko { 0.24 } else { 0.58 };
+                            dr = dr * (1.0 - a_sp) + 255.0 * a_sp;
+                            dg = dg * (1.0 - a_sp) + 255.0 * a_sp;
+                            db = db * (1.0 - a_sp) + 255.0 * a_sp;
+                        }
+                    } else {
+                        let a_bg = edge_aa * 0.72;
+                        dr = dr * (1.0 - a_bg) + sfr * a_bg;
+                        dg = dg * (1.0 - a_bg) + sfg * a_bg;
+                        db = db * (1.0 - a_bg) + sfb * a_bg;
+                        let a_fl = (edge_aa
+                            * (0.12 + 0.24 * f2 + 0.44 * fresnel)
+                            * fluid_gain
+                            * (0.82 + 0.18 * energy))
+                            .min(1.0);
+                        dr = 255.0 - (255.0 - dr) * (1.0 - fr * (1.0 / 255.0) * a_fl);
+                        dg = 255.0 - (255.0 - dg) * (1.0 - fg * (1.0 / 255.0) * a_fl);
+                        db = 255.0 - (255.0 - db) * (1.0 - fb * (1.0 / 255.0) * a_fl);
+                        if spec > 0.01 {
+                            let a_sp = (edge_aa * spec * 0.38).min(1.0);
+                            dr = 255.0 - (255.0 - dr) * (1.0 - cr_c * (1.0 / 255.0) * a_sp);
+                            dg = 255.0 - (255.0 - dg) * (1.0 - cg_c * (1.0 / 255.0) * a_sp);
+                            db = 255.0 - (255.0 - db) * (1.0 - cb_c * (1.0 / 255.0) * a_sp);
+                        }
+                    }
+                    let d = super::surface::bayer_dither(x, y);
+                    surf.px[row_off + x as usize] = Rgb(
+                        (dr + d).clamp(0.0, 255.0) as u8,
+                        (dg + d).clamp(0.0, 255.0) as u8,
+                        (db + d).clamp(0.0, 255.0) as u8,
+                    )
+                    .pack_bgra(0xFF);
                 }
-                let x = bx0 + lx;
-                let uh = 1.0 - d / halo_r;
-                surf.optical_blend(x, y, col, uh * uh * 0.28 * inten, pal.light_factor);
-                let cr = 1.45 * scale;
-                if d < cr {
-                    let u = 1.0 - d / cr;
-                    let aa = u * u * (3.0 - 2.0 * u);
-                    surf.optical_blend(x, y, col, aa * 0.85 * inten, pal.light_factor);
+            }
+
+            // 3. Exact Algebraic Chebyshev O(1) Polar Harmonic Orbital Rings (ZERO atan2 / sin_cos!)
+            if r_px >= rim_lo && r_px <= rim_hi && r > 1e-4 {
+                let inv_r = 1.0 / r;
+                let c = dx * inv_r;
+                let s = dy * inv_r;
+                let c2 = c * c - s * s;
+                let s2 = 2.0 * c * s;
+                let c3 = c * c2 - s * s2;
+                let s3 = s * c2 + c * s2;
+
+                // Ring 1: primary acoustic shield filament
+                let s2p = s2 * cp1 + c2 * sp1;
+                let c2p = c2 * cp1 - s2 * sp1;
+                let c3p = c3 * cp13 + s3 * sp13;
+                let s3p = s3 * cp13 - c3 * sp13;
+                let r1 = radius * 1.01 + wob_amp * (s2p + 0.42 * c3p);
+                let dr1 = wob_amp * (2.0 * c2p - 1.26 * s3p);
+                let inv_g1 = 1.0 / (1.0 + (dr1 / r1.max(1.0)).powi(2)).sqrt();
+                let d1 = (r_px - r1).abs() * inv_g1;
+                if d1 < halo_r {
+                    let uh = 1.0 - d1 * inv_halo;
+                    surf.optical_blend(x, y, c_primary, uh * uh * 0.26, pal.light_factor);
+                    if d1 < core_r {
+                        let u = 1.0 - d1 * inv_core;
+                        let aa = u * u * (3.0 - 2.0 * u);
+                        surf.optical_blend(x, y, c_primary, aa * 0.86, pal.light_factor);
+                    }
+                    if d1 < ice_r && !light_mode {
+                        surf.screen(x, y, c_core, (1.0 - d1 * inv_ice) * 0.56);
+                    }
                 }
-                let ir = 0.65 * scale;
-                if d < ir && !light_mode {
-                    surf.screen(x, y, c_core, (1.0 - d / ir) * 0.58 * inten);
+
+                // Ring 2: counter-rotating harmonic filament
+                let s2b = s2 * cp2 + c2 * sp2;
+                let c2b = c2 * cp2 - s2 * sp2;
+                let c3b = c3 * cp12 - s3 * sp12;
+                let s3b = s3 * cp12 + c3 * sp12;
+                let r2_ring = radius * 0.96 + wob_amp * 0.85 * (s2b + 0.40 * c3b);
+                let dr2 = wob_amp * 0.85 * (2.0 * c2b - 1.20 * s3b);
+                let inv_g2 = 1.0 / (1.0 + (dr2 / r2_ring.max(1.0)).powi(2)).sqrt();
+                let d2 = (r_px - r2_ring).abs() * inv_g2;
+                if d2 < halo_r {
+                    let uh = 1.0 - d2 * inv_halo;
+                    surf.optical_blend(x, y, c_tertiary, uh * uh * 0.18, pal.light_factor);
+                    if d2 < core_r {
+                        let u = 1.0 - d2 * inv_core;
+                        let aa = u * u * (3.0 - 2.0 * u);
+                        surf.optical_blend(x, y, c_tertiary, aa * 0.54, pal.light_factor);
+                    }
                 }
             }
         }
     }
 
-    if let Some(ic) = center_icon {
-        let icon_col = if light_mode {
-            match mood {
-                OrbMood::Acoustic => pal.wave_cobalt,
-                OrbMood::Success => pal.ok_ink,
-                OrbMood::Paused => pal.warn_ink,
-                OrbMood::Error => pal.danger_ink,
-            }
-        } else {
-            match mood {
-                OrbMood::Acoustic => pal.ink_primary,
-                OrbMood::Success => pal.ok_ink,
-                OrbMood::Paused => pal.warn_ink,
-                OrbMood::Error => pal.danger_ink,
-            }
-        };
-        svg::draw_icon(
-            surf,
-            ic,
-            cx,
-            cy,
-            radius * 0.68,
-            2.15 * scale,
-            icon_col,
-            0.96,
-        );
+    // 4. Center emblem: either official The Wiii Lab Neko Peek or Lucide 24x24 SVG icon
+    match center {
+        OrbCenter::None => {}
+        OrbCenter::Neko { pose, blink } => {
+            // Respect clear space >= 1 eye-width around Neko (`BRAND_SYSTEM.md` §5)
+            draw_neko_mark(surf, cx, cy, radius * 1.24, !light_mode, pose, blink, 1.0);
+        }
+        OrbCenter::Icon(ic) => {
+            let icon_col = if light_mode {
+                match mood {
+                    OrbMood::Acoustic => pal.wave_cobalt,
+                    OrbMood::Success => pal.ok_ink,
+                    OrbMood::Paused => pal.warn_ink,
+                    OrbMood::Error => pal.danger_ink,
+                }
+            } else {
+                match mood {
+                    OrbMood::Acoustic => pal.ink_primary,
+                    OrbMood::Success => pal.ok_ink,
+                    OrbMood::Paused => pal.warn_ink,
+                    OrbMood::Error => pal.danger_ink,
+                }
+            };
+            svg::draw_icon(
+                surf,
+                ic,
+                cx,
+                cy,
+                radius * 0.68,
+                2.15 * scale,
+                icon_col,
+                0.96,
+            );
+        }
     }
 }
 
@@ -357,6 +427,7 @@ pub enum WaveVisualMode {
     Muted,
 }
 
+/// Hybrid The Wiii Lab calibrated symmetric bar spectrum + SiriWave-9 volumetric ribbons.
 pub fn draw_siri_ribbon(
     surf: &mut Surface<'_>,
     r: RectI,
@@ -383,7 +454,7 @@ pub fn draw_siri_ribbon(
             * if mode == WaveVisualMode::Muted {
                 0.45
             } else {
-                0.30
+                0.28
             };
         surf.blend(r.left + dx, y_h, horiz_col, a);
     }
@@ -405,6 +476,38 @@ pub fn draw_siri_ribbon(
         _ => (0.20 + wave.voice_amp * 0.80).min(1.0),
     };
 
+    // 1. Fast subtle The Wiii Lab vertical studio spectrum bars (direct column raster, zero SDF calls)
+    let bar_count = 37i32;
+    let step_x = (w as f32) / (bar_count as f32 + 1.0);
+    let bar_hw = (step_x * 0.16).clamp(1.0, 1.8);
+    for bi in 0..bar_count {
+        let u = -1.78 + 3.56 * ((bi as f32 + 0.5) / bar_count as f32);
+        let env = siri_att(u * 0.85);
+        let mod_h = (0.35
+            + 0.42 * (u * 3.1 - wave.phase * 1.15).sin().abs()
+            + 0.23 * (u * 5.7 + wave.phase * 0.85).cos().abs())
+            * env
+            * base_level;
+        let bh = (mod_h * max_amp * 0.88).max(1.5);
+        let bx = r.left as f32 + (bi as f32 + 1.0) * step_x;
+        let bx0 = ((bx - bar_hw).floor() as i32).max(r.left).max(0);
+        let bx1 = ((bx + bar_hw).ceil() as i32).min(r.right).min(surf.w - 1);
+        let by0 = ((mid_y - bh).floor() as i32).max(r.top).max(0);
+        let by1 = ((mid_y + bh).ceil() as i32).min(r.bottom).min(surf.h - 1);
+        let bar_a = (0.06 + 0.14 * env * base_level).min(0.20);
+        for y in by0..=by1 {
+            let cap_y = (bh + 0.5 - (y as f32 + 0.5 - mid_y).abs()).clamp(0.0, 1.0);
+            for x in bx0..=bx1 {
+                let cap_x = (bar_hw + 0.5 - (x as f32 + 0.5 - bx).abs()).clamp(0.0, 1.0);
+                let cov = cap_x * cap_y;
+                if cov > 0.01 {
+                    surf.blend(x, y, pal.ink_muted, cov * bar_a);
+                }
+            }
+        }
+    }
+
+    // 2. Three chromatically dispersed mirrored volumetric SiriWave-9 ribbons (row-major L1-friendly!)
     let lobes = [
         SiriLobeSpec {
             color: c0,
@@ -412,7 +515,7 @@ pub fn draw_siri_ribbon(
             freqs: [1.55, 2.25, 3.05],
             offsets: [-0.85, 0.12, 0.92],
             speeds: [1.00, -1.28, 0.74],
-            alpha_peak: 0.54,
+            alpha_peak: 0.52,
         },
         SiriLobeSpec {
             color: c1,
@@ -420,7 +523,7 @@ pub fn draw_siri_ribbon(
             freqs: [1.85, 2.60, 3.45],
             offsets: [-0.42, 0.55, -1.10],
             speeds: [-0.92, 1.18, -0.68],
-            alpha_peak: 0.48,
+            alpha_peak: 0.46,
         },
         SiriLobeSpec {
             color: c2,
@@ -428,43 +531,62 @@ pub fn draw_siri_ribbon(
             freqs: [2.15, 2.95, 3.80],
             offsets: [0.28, -0.76, 1.05],
             speeds: [1.32, -0.86, 1.12],
-            alpha_peak: 0.44,
+            alpha_peak: 0.42,
         },
     ];
 
+    let inv_w = 1.0 / (w - 1).max(1) as f32;
+    let max_cols = (w as usize).min(1024);
+    let mut half_hs = [0.0f32; 1024];
+    let mut inv_hhs = [0.0f32; 1024];
+    let mut h_norms = [0.0f32; 1024];
     for spec in &lobes {
-        let mut prev_y_top = mid_y;
-        for dx in 0..w {
-            let x = r.left + dx;
-            let u = -1.78 + 3.56 * (dx as f32 / (w - 1).max(1) as f32);
-            let h_norm = eval_siri_lobe(u, wave.phase, spec);
-            let half_h = (h_norm * base_level * spec.gain * max_amp).max(0.0);
-            if half_h < 0.35 {
-                prev_y_top = mid_y;
-                continue;
-            }
-            let y_top = (mid_y - half_h).max(r.top as f32);
-            let y_bot = (mid_y + half_h).min(r.bottom as f32);
-            for y in (y_top.floor() as i32)..=(y_bot.ceil() as i32) {
-                let dist_center = (y as f32 + 0.5 - mid_y).abs();
-                let edge_cov = (half_h + 0.65 - dist_center).clamp(0.0, 1.0);
-                if edge_cov <= 0.002 {
+        let mut lobe_max_h = 0.0f32;
+        for dx in 0..max_cols {
+            let u = -1.78 + 3.56 * (dx as f32 * inv_w);
+            let hn = eval_siri_lobe(u, wave.phase, spec);
+            let hh = (hn * base_level * spec.gain * max_amp).max(0.0);
+            h_norms[dx] = hn;
+            half_hs[dx] = hh;
+            inv_hhs[dx] = if hh >= 0.35 { 1.0 / hh.max(1.0) } else { 0.0 };
+            lobe_max_h = lobe_max_h.max(hh);
+        }
+        if lobe_max_h < 0.35 {
+            continue;
+        }
+        let y_min = ((mid_y - lobe_max_h).floor() as i32).max(r.top).max(0);
+        let y_max = ((mid_y + lobe_max_h).ceil() as i32)
+            .min(r.bottom)
+            .min(surf.h - 1);
+        for y in y_min..=y_max {
+            let dist_center = (y as f32 + 0.5 - mid_y).abs();
+            for dx in 0..max_cols {
+                let hh = half_hs[dx];
+                let edge_cov = (hh + 0.65 - dist_center).clamp(0.0, 1.0);
+                if hh < 0.35 || edge_cov <= 0.002 {
                     continue;
                 }
-                let norm_r = (dist_center / half_h.max(1.0)).clamp(0.0, 1.0);
+                let norm_r = (dist_center * inv_hhs[dx]).min(1.0);
                 let rim = (1.0 - (1.0 - norm_r) * 5.0).clamp(0.0, 1.0);
                 let body = 0.28 + 0.42 * (1.0 - norm_r * norm_r);
-                let a = edge_cov * (body * spec.alpha_peak + rim * 0.32);
-                surf.optical_blend(x, y, spec.color, a, pal.light_factor);
+                let a = edge_cov * (body * spec.alpha_peak + rim * 0.30);
+                surf.optical_blend(r.left + dx as i32, y, spec.color, a, pal.light_factor);
             }
-            if dx > 0 && pal.light_factor < 0.5 {
+        }
+        if pal.light_factor < 0.5 {
+            for dx in 1..max_cols {
+                if half_hs[dx] < 0.35 {
+                    continue;
+                }
+                let y_top = (mid_y - half_hs[dx]).max(r.top as f32);
+                let prev_y_top = (mid_y - half_hs[dx - 1]).max(r.top as f32);
                 let crest_y = ((prev_y_top + y_top) * 0.5).round() as i32;
                 let crest_b = (2.0 * mid_y - crest_y as f32).round() as i32;
-                let ca = (h_norm * base_level * 0.52).min(0.45);
+                let ca = (h_norms[dx] * base_level * 0.52).min(0.45);
+                let x = r.left + dx as i32;
                 surf.screen(x, crest_y, pal.wave_highlight, ca);
                 surf.screen(x, crest_b, pal.wave_highlight, ca * 0.72);
             }
-            prev_y_top = y_top;
         }
     }
 }
@@ -474,7 +596,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn siri_ribbon_and_aura_orb_are_bit_deterministic_in_dark_and_light() {
+    fn siri_ribbon_and_neko_aura_orb_are_bit_deterministic_in_dark_and_light() {
         for pal in [Palette::dark(), Palette::light()] {
             let mut buf_a = vec![0u32; 220 * 140];
             let mut buf_b = vec![0u32; 220 * 140];
@@ -496,7 +618,10 @@ mod tests {
                     wave.phase,
                     0.6,
                     OrbMood::Acoustic,
-                    Some(Icon::Mic),
+                    OrbCenter::Neko {
+                        pose: NekoPose::Peek,
+                        blink: 0.0,
+                    },
                     &pal,
                 );
                 draw_siri_ribbon(
