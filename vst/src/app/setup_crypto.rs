@@ -1,4 +1,4 @@
-//! Pure-Rust FIPS 180-4 SHA-256, UTF-16LE Base64, and `AGBUNDLE` trailer extraction.
+//! Pure-Rust FIPS 180-4 SHA-256, UTF-16LE Base64, and `AGBUNDLE` trailer extraction (zero `unwrap`).
 
 #![forbid(unsafe_code)]
 
@@ -104,10 +104,9 @@ impl Sha256 {
                 self.buf_len = 0;
             }
         }
-        while data.len() >= 64 {
-            let block: &[u8; 64] = data[..64].try_into().unwrap();
-            Self::compress(&mut self.h, block);
-            data = &data[64..];
+        while let Some((chunk, rest)) = data.split_first_chunk::<64>() {
+            Self::compress(&mut self.h, chunk);
+            data = rest;
         }
         if !data.is_empty() {
             self.buf[..data.len()].copy_from_slice(data);
@@ -196,6 +195,12 @@ pub fn encode_ps_utf16le_base64(script: &str) -> String {
     out
 }
 
+fn footer_payload_len(footer: &[u8; 48]) -> u64 {
+    u64::from_le_bytes([
+        footer[0], footer[1], footer[2], footer[3], footer[4], footer[5], footer[6], footer[7],
+    ])
+}
+
 pub fn extract_embedded_zip(dst_zip: &Path) -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let mut f = File::open(&exe).map_err(|e| format!("open self: {e}"))?;
@@ -211,7 +216,7 @@ pub fn extract_embedded_zip(dst_zip: &Path) -> Result<bool, String> {
     if &footer[40..48] != BUNDLE_MAGIC {
         return Ok(false);
     }
-    let payload_len = u64::from_le_bytes(footer[0..8].try_into().unwrap());
+    let payload_len = footer_payload_len(&footer);
     let expected_sha = &footer[8..40];
     if payload_len == 0 || payload_len + FOOTER_LEN >= total {
         return Err("Embedded installer archive header is corrupted.".into());
@@ -246,7 +251,7 @@ pub fn copy_pe_without_bundle(src: &Path, dst: &Path) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let mut footer = [0u8; 48];
         if f.read_exact(&mut footer).is_ok() && &footer[40..48] == BUNDLE_MAGIC {
-            let payload_len = u64::from_le_bytes(footer[0..8].try_into().unwrap());
+            let payload_len = footer_payload_len(&footer);
             if payload_len + FOOTER_LEN < total {
                 copy_len = total - FOOTER_LEN - payload_len;
             }

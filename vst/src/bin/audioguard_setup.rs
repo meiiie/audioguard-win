@@ -1,23 +1,7 @@
 //! AudioGuardSetup v6 — thin Win32 frameless installer & Maintenance Hub shell over
-//! pure deterministic `ui::setup_view`, `setup_core`, and `win_platform`.
+//! pure deterministic `ui::setup_view`, `app::setup_core`, and `infra::win_*`.
 
 #![windows_subsystem = "windows"]
-
-use audioguard_vst::setup_core::{
-    SetupArgs, detect_installed_lifecycle, launch_or_wake_deck, run_pipeline,
-};
-use audioguard_vst::ui::color::{Palette, ThemePref};
-use audioguard_vst::ui::deck_view::scale_px;
-use audioguard_vst::ui::setup_state::{SetupMotion, SetupPhase, SetupSnapshot};
-use audioguard_vst::ui::setup_view::{
-    SETUP_LOGICAL_H, SETUP_LOGICAL_W, SetupBtn, hit_test_setup, paint_setup_surface,
-};
-use audioguard_vst::ui::surface::Surface;
-use audioguard_vst::win_platform::{
-    FontCache, GdiTextSink, RetainedDib, WM_MOUSELEAVE, WM_WAKE_WINDOW, apply_dwm_window_chrome,
-    detect_os_lang, detect_os_light_theme, query_reduced_motion, set_pointer_cursor,
-    signal_existing_window, track_mouse_leave, wake_window_to_front, wide,
-};
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -25,6 +9,24 @@ use std::process::Command;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+use audioguard_vst::app::setup_core::{
+    SetupArgs, detect_installed_lifecycle, launch_or_wake_deck, run_pipeline,
+};
+use audioguard_vst::domain::ThemePref;
+use audioguard_vst::infra::win_dib::{FontCache, GdiTextSink, RetainedDib};
+use audioguard_vst::infra::win_window::{
+    WM_MOUSELEAVE, WM_WAKE_WINDOW, apply_dwm_window_chrome, detect_os_lang, detect_os_light_theme,
+    query_reduced_motion, set_pointer_cursor, signal_existing_window, track_mouse_leave,
+    wake_window_to_front, wide,
+};
+use audioguard_vst::ui::color::Palette;
+use audioguard_vst::ui::deck_view::scale_px;
+use audioguard_vst::ui::setup_state::{SetupMotion, SetupPhase, SetupSnapshot};
+use audioguard_vst::ui::setup_view::{
+    SETUP_LOGICAL_H, SETUP_LOGICAL_W, SetupBtn, hit_test_setup, paint_setup_surface,
+};
+use audioguard_vst::ui::surface::Surface;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM,
@@ -82,6 +84,24 @@ fn spawn_pipeline_worker(args: SetupArgs, snap: Arc<Mutex<SetupSnapshot>>, log_p
         });
 }
 
+fn trigger_setup_worker(sh: &mut SetupShell, uninstall: bool, force_install: bool) {
+    sh.last_uninstall = uninstall;
+    let phase = if uninstall {
+        SetupPhase::Removing
+    } else {
+        SetupPhase::Preparing
+    };
+    if let Ok(mut g) = sh.snapshot.lock() {
+        g.begin_action(phase);
+    }
+    let mut next = sh.args.clone();
+    next.uninstall = uninstall;
+    next.maintenance = false;
+    next.force_install = force_install;
+    next.preview_mode = None;
+    spawn_pipeline_worker(next, Arc::clone(&sh.snapshot), sh.log_path.clone());
+}
+
 fn handle_action_click(hwnd: HWND, btn: SetupBtn) {
     let mut launch_dir: Option<PathBuf> = None;
     let mut open_log: Option<PathBuf> = None;
@@ -116,45 +136,16 @@ fn handle_action_click(hwnd: HWND, btn: SetupBtn) {
                     close_win = true;
                 }
                 SetupBtn::MaintRepair => {
-                    sh.last_uninstall = false;
-                    if let Ok(mut g) = sh.snapshot.lock() {
-                        g.begin_action(SetupPhase::Preparing);
-                    }
-                    let mut next = sh.args.clone();
-                    next.uninstall = false;
-                    next.maintenance = false;
-                    next.force_install = true;
-                    next.preview_mode = None;
-                    spawn_pipeline_worker(next, Arc::clone(&sh.snapshot), sh.log_path.clone());
+                    trigger_setup_worker(sh, false, true);
                     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 }
                 SetupBtn::MaintUninstall => {
-                    sh.last_uninstall = true;
-                    if let Ok(mut g) = sh.snapshot.lock() {
-                        g.begin_action(SetupPhase::Removing);
-                    }
-                    let mut next = sh.args.clone();
-                    next.uninstall = true;
-                    next.maintenance = false;
-                    next.preview_mode = None;
-                    spawn_pipeline_worker(next, Arc::clone(&sh.snapshot), sh.log_path.clone());
+                    trigger_setup_worker(sh, true, false);
                     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 }
                 SetupBtn::Retry => {
-                    let phase = if sh.last_uninstall {
-                        SetupPhase::Removing
-                    } else {
-                        SetupPhase::Preparing
-                    };
-                    if let Ok(mut g) = sh.snapshot.lock() {
-                        g.begin_action(phase);
-                    }
-                    let mut next = sh.args.clone();
-                    next.uninstall = sh.last_uninstall;
-                    next.maintenance = false;
-                    next.force_install = !sh.last_uninstall;
-                    next.preview_mode = None;
-                    spawn_pipeline_worker(next, Arc::clone(&sh.snapshot), sh.log_path.clone());
+                    let uninst = sh.last_uninstall;
+                    trigger_setup_worker(sh, uninst, !uninst);
                     unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 }
             }
@@ -175,6 +166,132 @@ fn handle_action_click(hwnd: HWND, btn: SetupBtn) {
     }
 }
 
+fn handle_setup_key(hwnd: HWND, vk: u16) {
+    if vk == VK_ESCAPE {
+        let can_close = SHELL.with(|c| {
+            c.borrow()
+                .as_ref()
+                .and_then(|s| s.snapshot.lock().ok().map(|g| !g.is_busy()))
+                .unwrap_or(false)
+        });
+        if can_close {
+            unsafe { DestroyWindow(hwnd) };
+        }
+    } else if vk == VK_RETURN {
+        let default_btn = SHELL.with(|c| {
+            c.borrow().as_ref().and_then(|s| {
+                s.snapshot.lock().ok().and_then(|g| {
+                    if g.is_maintenance() {
+                        Some(if g.lifecycle.models_ready {
+                            SetupBtn::MaintLaunch
+                        } else {
+                            SetupBtn::MaintRepair
+                        })
+                    } else if g.is_ready() {
+                        Some(SetupBtn::ReadyLaunch)
+                    } else if g.is_finished() {
+                        Some(SetupBtn::ReadyClose)
+                    } else if g.is_failed() {
+                        Some(SetupBtn::Retry)
+                    } else {
+                        None
+                    }
+                })
+            })
+        });
+        if let Some(btn) = default_btn {
+            handle_action_click(hwnd, btn);
+        }
+    }
+}
+
+fn handle_setup_lbutton(hwnd: HWND, lparam: LPARAM) {
+    let x = (lparam & 0xFFFF) as i16 as i32;
+    let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    let clicked = SHELL.with(|c| {
+        let mut cell = c.borrow_mut();
+        let sh = cell.as_mut()?;
+        let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
+        let btn = hit_test_setup(x, y, rc.right - rc.left, rc.bottom - rc.top, sh.dpi, &snap);
+        if btn.is_some() {
+            let sc = sh.dpi as f32 / 96.0;
+            sh.motion.ripples.emit(x as f32 / sc, y as f32 / sc, 36.0);
+        }
+        btn
+    });
+    if let Some(btn) = clicked {
+        handle_action_click(hwnd, btn);
+    } else {
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+    }
+}
+
+fn paint_setup_window(hwnd: HWND) {
+    let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    let cw = (rc.right - rc.left).max(1);
+    let ch = (rc.bottom - rc.top).max(1);
+    SHELL.with(|c| {
+        if let Some(sh) = c.borrow_mut().as_mut() {
+            sh.fonts.ensure_dpi(sh.dpi);
+            if sh.dib.ensure(hdc, cw, ch) {
+                let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
+                let mem_dc = sh.dib.dc;
+                if let Some(px) = sh.dib.pixels_mut() {
+                    let mut surf = Surface { w: cw, h: ch, px };
+                    let mut sink = GdiTextSink {
+                        hdc: mem_dc,
+                        fonts: &sh.fonts,
+                    };
+                    paint_setup_surface(&snap, &sh.motion, sh.hover, &mut surf, &mut sink, sh.dpi);
+                    unsafe { BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY) };
+                }
+            }
+        }
+    });
+    unsafe { EndPaint(hwnd, &ps) };
+}
+
+fn handle_setup_mousemove(hwnd: HWND, lparam: LPARAM) {
+    let x = (lparam & 0xFFFF) as i16 as i32;
+    let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe { GetClientRect(hwnd, &mut rc) };
+    SHELL.with(|c| {
+        if let Some(sh) = c.borrow_mut().as_mut() {
+            track_mouse_leave(hwnd);
+            let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
+            let h = hit_test_setup(x, y, rc.right - rc.left, rc.bottom - rc.top, sh.dpi, &snap);
+            if h != sh.hover {
+                sh.hover = h;
+                unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+            }
+        }
+    });
+}
+
 unsafe extern "system" fn setup_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -189,27 +306,7 @@ unsafe extern "system" fn setup_wnd_proc(
             0
         }
         WM_MOUSEMOVE => {
-            let x = (lparam & 0xFFFF) as i16 as i32;
-            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let mut rc = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            unsafe { GetClientRect(hwnd, &mut rc) };
-            SHELL.with(|c| {
-                if let Some(sh) = c.borrow_mut().as_mut() {
-                    track_mouse_leave(hwnd);
-                    let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
-                    let h =
-                        hit_test_setup(x, y, rc.right - rc.left, rc.bottom - rc.top, sh.dpi, &snap);
-                    if h != sh.hover {
-                        sh.hover = h;
-                        unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
-                    }
-                }
-            });
+            handle_setup_mousemove(hwnd, lparam);
             0
         }
         WM_MOUSELEAVE => {
@@ -223,52 +320,13 @@ unsafe extern "system" fn setup_wnd_proc(
             });
             0
         }
-        WM_SETCURSOR => {
-            if (lparam & 0xFFFF) as u32 == HTCLIENT {
-                let hand = SHELL.with(|c| c.borrow().as_ref().is_some_and(|s| s.hover.is_some()));
-                set_pointer_cursor(hand);
-                return 1;
-            }
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        WM_SETCURSOR if (lparam & 0xFFFF) as u32 == HTCLIENT => {
+            let hand = SHELL.with(|c| c.borrow().as_ref().is_some_and(|s| s.hover.is_some()));
+            set_pointer_cursor(hand);
+            1
         }
         WM_KEYDOWN => {
-            let vk = wparam as u16;
-            if vk == VK_ESCAPE {
-                let can_close = SHELL.with(|c| {
-                    c.borrow()
-                        .as_ref()
-                        .and_then(|s| s.snapshot.lock().ok().map(|g| !g.is_busy()))
-                        .unwrap_or(false)
-                });
-                if can_close {
-                    unsafe { DestroyWindow(hwnd) };
-                }
-            } else if vk == VK_RETURN {
-                let default_btn = SHELL.with(|c| {
-                    c.borrow().as_ref().and_then(|s| {
-                        s.snapshot.lock().ok().and_then(|g| {
-                            if g.is_maintenance() {
-                                Some(if g.lifecycle.models_ready {
-                                    SetupBtn::MaintLaunch
-                                } else {
-                                    SetupBtn::MaintRepair
-                                })
-                            } else if g.is_ready() {
-                                Some(SetupBtn::ReadyLaunch)
-                            } else if g.is_finished() {
-                                Some(SetupBtn::ReadyClose)
-                            } else if g.is_failed() {
-                                Some(SetupBtn::Retry)
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                });
-                if let Some(btn) = default_btn {
-                    handle_action_click(hwnd, btn);
-                }
-            }
+            handle_setup_key(hwnd, wparam as u16);
             0
         }
         WM_SETTINGCHANGE => {
@@ -291,88 +349,27 @@ unsafe extern "system" fn setup_wnd_proc(
             0
         }
         WM_LBUTTONDOWN => {
-            let x = (lparam & 0xFFFF) as i16 as i32;
-            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let mut rc = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            unsafe { GetClientRect(hwnd, &mut rc) };
-            let clicked = SHELL.with(|c| {
-                let mut cell = c.borrow_mut();
-                let sh = cell.as_mut()?;
-                let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
-                let btn =
-                    hit_test_setup(x, y, rc.right - rc.left, rc.bottom - rc.top, sh.dpi, &snap);
-                if btn.is_some() {
-                    let sc = sh.dpi as f32 / 96.0;
-                    sh.motion.ripples.emit(x as f32 / sc, y as f32 / sc, 36.0);
-                }
-                btn
-            });
-            if let Some(btn) = clicked {
-                handle_action_click(hwnd, btn);
-            } else {
-                unsafe {
-                    ReleaseCapture();
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-                }
-            }
+            handle_setup_lbutton(hwnd, lparam);
             0
         }
-        WM_TIMER => {
-            if wparam == TIMER_ID {
-                SHELL.with(|c| {
-                    if let Some(sh) = c.borrow_mut().as_mut() {
-                        let now = Instant::now();
-                        let dt = now
-                            .duration_since(sh.last_tick)
-                            .as_secs_f32()
-                            .clamp(0.004, 0.08);
-                        sh.last_tick = now;
-                        let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
-                        sh.motion.step(dt, &snap, sh.reduced_motion);
-                    }
-                });
-                unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
-            }
+        WM_TIMER if wparam == TIMER_ID => {
+            SHELL.with(|c| {
+                if let Some(sh) = c.borrow_mut().as_mut() {
+                    let now = Instant::now();
+                    let dt = now
+                        .duration_since(sh.last_tick)
+                        .as_secs_f32()
+                        .clamp(0.004, 0.08);
+                    sh.last_tick = now;
+                    let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
+                    sh.motion.step(dt, &snap, sh.reduced_motion);
+                }
+            });
+            unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
             0
         }
         WM_PAINT => {
-            let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
-            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            let mut rc = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            unsafe { GetClientRect(hwnd, &mut rc) };
-            let cw = (rc.right - rc.left).max(1);
-            let ch = (rc.bottom - rc.top).max(1);
-            SHELL.with(|c| {
-                if let Some(sh) = c.borrow_mut().as_mut() {
-                    sh.fonts.ensure_dpi(sh.dpi);
-                    if sh.dib.ensure(hdc, cw, ch) {
-                        let snap = sh.snapshot.lock().map(|g| g.clone()).unwrap_or_default();
-                        let mem_dc = sh.dib.dc;
-                        if let Some(px) = sh.dib.pixels_mut() {
-                            let mut surf = Surface { w: cw, h: ch, px };
-                            let mut sink = GdiTextSink {
-                                hdc: mem_dc,
-                                fonts: &sh.fonts,
-                            };
-                            paint_setup_surface(
-                                &snap, &sh.motion, sh.hover, &mut surf, &mut sink, sh.dpi,
-                            );
-                            unsafe { BitBlt(hdc, 0, 0, cw, ch, mem_dc, 0, 0, SRCCOPY) };
-                        }
-                    }
-                }
-            });
-            unsafe { EndPaint(hwnd, &ps) };
+            paint_setup_window(hwnd);
             0
         }
         WM_DESTROY => {
@@ -386,24 +383,11 @@ unsafe extern "system" fn setup_wnd_proc(
     }
 }
 
-fn run_gui(args: SetupArgs) {
-    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    if args.preview_mode.is_none() {
-        let mtx = wide("Local\\AudioGuardSetup_SingleInstance");
-        unsafe {
-            let _h = CreateMutexW(ptr::null(), 1, mtx.as_ptr());
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                let _ = signal_existing_window(SETUP_CLASS, WM_WAKE_WINDOW);
-                return;
-            }
-        }
-    }
-
+fn create_setup_window() -> (HWND, u32) {
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     let cls_w = wide(SETUP_CLASS);
     let title_w = wide("AudioGuard Setup");
     let hicon = unsafe { LoadIconW(hinst, ptr::without_provenance::<u16>(1)) };
-
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW,
@@ -419,7 +403,6 @@ fn run_gui(args: SetupArgs) {
         hIconSm: hicon,
     };
     unsafe { RegisterClassExW(&wc) };
-
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_APPWINDOW,
@@ -442,7 +425,23 @@ fn run_gui(args: SetupArgs) {
     let sx = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let sy = unsafe { GetSystemMetrics(SM_CYSCREEN) };
     unsafe { MoveWindow(hwnd, (sx - win_w) / 2, (sy - win_h) / 2, win_w, win_h, 1) };
+    (hwnd, dpi)
+}
 
+fn run_gui(args: SetupArgs) {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if args.preview_mode.is_none() {
+        let mtx = wide("Local\\AudioGuardSetup_SingleInstance");
+        unsafe {
+            let _h = CreateMutexW(ptr::null(), 1, mtx.as_ptr());
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = signal_existing_window(SETUP_CLASS, WM_WAKE_WINDOW);
+                return;
+            }
+        }
+    }
+
+    let (hwnd, dpi) = create_setup_window();
     let lang = args.lang_override.unwrap_or_else(detect_os_lang);
     let theme_pref = args.theme_override.unwrap_or(ThemePref::Auto);
     let os_light = detect_os_light_theme();
@@ -455,7 +454,6 @@ fn run_gui(args: SetupArgs) {
         && !args.force_install
         && !args.msi_finish
         && (args.maintenance || lifecycle.is_installed);
-
     let init_snap = if open_maintenance {
         SetupSnapshot::maintenance(lifecycle)
     } else if args.uninstall {
@@ -466,8 +464,12 @@ fn run_gui(args: SetupArgs) {
         SetupSnapshot::default()
     };
 
-    let init_pct = if open_maintenance { 100.0 } else { 0.0 };
-    let motion = SetupMotion::new(lang, theme_pref, os_light, init_pct);
+    let motion = SetupMotion::new(
+        lang,
+        theme_pref,
+        os_light,
+        if open_maintenance { 100.0 } else { 0.0 },
+    );
     apply_dwm_window_chrome(
         hwnd,
         &Palette::blended(if motion.is_light() { 1.0 } else { 0.0 }),
@@ -479,7 +481,6 @@ fn run_gui(args: SetupArgs) {
     let worker_snap = Arc::clone(&snapshot);
     let worker_args = args.clone();
     let worker_log = log_path.clone();
-
     let shell = SetupShell {
         args,
         app_dir,
@@ -495,7 +496,6 @@ fn run_gui(args: SetupArgs) {
         fonts: FontCache::new(dpi),
     };
     SHELL.with(|c| *c.borrow_mut() = Some(shell));
-
     if !open_maintenance {
         spawn_pipeline_worker(worker_args, worker_snap, worker_log);
     }

@@ -179,22 +179,19 @@ pub fn hit_test_setup(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn paint_setup_surface(
+fn paint_setup_header(
     snap: &SetupSnapshot,
     motion: &SetupMotion,
     hover: Option<SetupBtn>,
     surf: &mut Surface<'_>,
     txt: &mut dyn TextSink,
     dpi: u32,
+    pal: &Palette,
+    strs: super::i18n::SetupStrings,
 ) {
     let w = surf.w;
-    let h = surf.h;
     let s = dpi as f32 / 96.0;
     let sc = |v: i32| scale_px(v, dpi);
-    let pal = Palette::blended(motion.theme_blend.value);
-    let strs = setup_strings(motion.lang);
-
-    surf.clear(pal.bg_canvas, 0xFF);
     let (lang_r, theme_r, min_r, close_r) = header_rects(w, dpi);
     for (btn, rect, is_close) in [
         (SetupBtn::Lang, lang_r, false),
@@ -202,8 +199,7 @@ pub fn paint_setup_surface(
         (SetupBtn::Min, min_r, false),
         (SetupBtn::CloseWin, close_r, true),
     ] {
-        let hov = hover == Some(btn);
-        if hov {
+        if hover == Some(btn) {
             let bg = if is_close {
                 pal.danger_soft
             } else {
@@ -219,7 +215,6 @@ pub fn paint_setup_surface(
             );
         }
     }
-
     let ic_col = |b: SetupBtn, danger: bool| {
         if hover == Some(b) {
             if danger {
@@ -236,37 +231,22 @@ pub fn paint_setup_surface(
     } else {
         Icon::Sun
     };
-    svg::draw_icon(
-        surf,
-        theme_ic,
-        (theme_r.left + theme_r.right) as f32 * 0.5,
-        (theme_r.top + theme_r.bottom) as f32 * 0.5,
-        13.5 * s,
-        1.65 * s,
-        ic_col(SetupBtn::Theme, false),
-        0.94,
-    );
-    svg::draw_icon(
-        surf,
-        Icon::Minus,
-        (min_r.left + min_r.right) as f32 * 0.5,
-        (min_r.top + min_r.bottom) as f32 * 0.5,
-        13.5 * s,
-        1.7 * s,
-        ic_col(SetupBtn::Min, false),
-        0.92,
-    );
-    svg::draw_icon(
-        surf,
-        Icon::X,
-        (close_r.left + close_r.right) as f32 * 0.5,
-        (close_r.top + close_r.bottom) as f32 * 0.5,
-        13.5 * s,
-        1.7 * s,
-        ic_col(SetupBtn::CloseWin, true),
-        0.92,
-    );
-
+    for (ic, r, btn, danger) in [
+        (theme_ic, theme_r, SetupBtn::Theme, false),
+        (Icon::Minus, min_r, SetupBtn::Min, false),
+        (Icon::X, close_r, SetupBtn::CloseWin, true),
+    ] {
+        svg::draw_icon(
+            surf,
+            ic,
+            (r.left + r.right) as f32 * 0.5,
+            (r.top + r.bottom) as f32 * 0.5,
+            13.5 * s,
+            1.7 * s,
+            ic_col(btn, danger),
+            0.93,
+        );
+    }
     let healthy_maint = snap.is_maintenance() && snap.lifecycle.models_ready;
     let dot_col = if snap.is_failed() {
         pal.danger_accent
@@ -276,8 +256,169 @@ pub fn paint_setup_surface(
         pal.wave_cobalt
     };
     surf.fill_circle(sc(20) as f32, sc(25) as f32, 3.4 * s, dot_col, 0.94);
+    txt.draw_text(
+        strs.brand,
+        RectI::new(sc(30), sc(12), sc(240), sc(38)),
+        TextStyle::MicroBold,
+        pal.ink_muted,
+        TextAlign::Left,
+        false,
+    );
+    txt.draw_text(
+        motion.lang.code(),
+        lang_r,
+        TextStyle::MicroBold,
+        ic_col(SetupBtn::Lang, false),
+        TextAlign::Center,
+        false,
+    );
+}
 
-    // BRAND_SYSTEM.md §6: Peek while active/error, Mochi when Ready/healthy Maintenance
+fn paint_setup_progress(
+    snap: &SetupSnapshot,
+    motion: &SetupMotion,
+    surf: &mut Surface<'_>,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let w = surf.w;
+    let sc = |v: i32| scale_px(v, dpi);
+    let bar_x = sc(46);
+    let bar_w = w - bar_x * 2;
+    let bar_y = sc(218);
+    let bar_h = sc(6).max(4);
+    let rad = bar_h as f32 * 0.5;
+    surf.round_rect(
+        RectI::new(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h),
+        rad,
+        Some((pal.bg_track, 1.0)),
+        None,
+    );
+    if snap.target_pct.is_some() {
+        let pct = (motion.progress_spring.value / 100.0).clamp(0.0, 1.0);
+        let fw = ((bar_w as f32) * pct).round() as i32;
+        if fw >= bar_h {
+            surf.round_rect(
+                RectI::new(bar_x, bar_y, bar_x + fw.min(bar_w), bar_y + bar_h),
+                rad,
+                Some((pal.wave_cobalt, 1.0)),
+                None,
+            );
+        }
+    } else {
+        let sw = (bar_w as f32 * 0.30).round() as i32;
+        let offset = (motion.sweep_t * (bar_w + sw) as f32) as i32;
+        let x0 = (bar_x - sw + offset).max(bar_x);
+        let x1 = (bar_x - sw + offset + sw).min(bar_x + bar_w);
+        if x1 > x0 + 2 {
+            surf.round_rect(
+                RectI::new(x0, bar_y, x1, bar_y + bar_h),
+                rad,
+                Some((pal.wave_cobalt, 1.0)),
+                None,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_setup_buttons(
+    snap: &SetupSnapshot,
+    hover: Option<SetupBtn>,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    dpi: u32,
+    pal: &Palette,
+    strs: super::i18n::SetupStrings,
+) {
+    let s = dpi as f32 / 96.0;
+    for hit in setup_action_buttons(surf.w, surf.h, dpi, snap) {
+        if matches!(
+            hit.btn,
+            SetupBtn::Lang | SetupBtn::Theme | SetupBtn::Min | SetupBtn::CloseWin
+        ) {
+            continue;
+        }
+        let hov = hover == Some(hit.btn);
+        let is_primary = match hit.btn {
+            SetupBtn::MaintLaunch => snap.lifecycle.models_ready,
+            SetupBtn::MaintRepair => !snap.lifecycle.models_ready,
+            SetupBtn::ReadyLaunch | SetupBtn::Retry => true,
+            _ => false,
+        };
+        let (bg, border, fg) = if is_primary {
+            (
+                if hov {
+                    pal.accent_hover
+                } else {
+                    pal.accent_fill
+                },
+                None,
+                pal.ink_on_accent,
+            )
+        } else if hit.btn == SetupBtn::MaintUninstall && hov {
+            (
+                pal.danger_soft,
+                Some((pal.danger_accent, 0.85)),
+                pal.danger_ink,
+            )
+        } else {
+            (
+                if hov { pal.bg_hover } else { pal.bg_surface },
+                Some((pal.border_strong, 0.90)),
+                if hov {
+                    pal.ink_primary
+                } else {
+                    pal.ink_secondary
+                },
+            )
+        };
+        surf.elevated_pill(hit.rect, 10.0 * s, bg, border, pal, 5.0 * s, s);
+        let lbl = match hit.btn {
+            SetupBtn::MaintLaunch | SetupBtn::ReadyLaunch => strs.btn_launch,
+            SetupBtn::MaintRepair => {
+                if snap.lifecycle.models_ready {
+                    strs.btn_repair
+                } else {
+                    strs.btn_finish
+                }
+            }
+            SetupBtn::MaintUninstall => strs.btn_uninstall,
+            SetupBtn::Retry => strs.btn_retry,
+            SetupBtn::ErrorLog => strs.btn_open_log,
+            SetupBtn::ReadyClose | SetupBtn::ErrorClose => strs.btn_close,
+            _ => "",
+        };
+        txt.draw_text(
+            lbl,
+            hit.rect,
+            TextStyle::Control,
+            fg,
+            TextAlign::Center,
+            false,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint_setup_surface(
+    snap: &SetupSnapshot,
+    motion: &SetupMotion,
+    hover: Option<SetupBtn>,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    dpi: u32,
+) {
+    let (w, h) = (surf.w, surf.h);
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale_px(v, dpi);
+    let pal = Palette::blended(motion.theme_blend.value);
+    let strs = setup_strings(motion.lang);
+
+    surf.clear(pal.bg_canvas, 0xFF);
+    paint_setup_header(snap, motion, hover, surf, txt, dpi, &pal, strs);
+
+    let healthy_maint = snap.is_maintenance() && snap.lifecycle.models_ready;
     let (mood, pose) = if snap.is_failed() {
         (OrbMood::Error, NekoPose::Peek)
     } else if snap.is_finished() || healthy_maint {
@@ -302,126 +443,12 @@ pub fn paint_setup_surface(
     );
 
     if snap.is_busy() {
-        let bar_x = sc(46);
-        let bar_w = w - bar_x * 2;
-        let bar_y = sc(218);
-        let bar_h = sc(6).max(4);
-        let track_r = RectI::new(bar_x, bar_y, bar_x + bar_w, bar_y + bar_h);
-        surf.round_rect(track_r, bar_h as f32 * 0.5, Some((pal.bg_track, 1.0)), None);
-        if snap.target_pct.is_some() {
-            let pct = (motion.progress_spring.value / 100.0).clamp(0.0, 1.0);
-            let fw = ((bar_w as f32) * pct).round() as i32;
-            if fw >= bar_h {
-                surf.round_rect(
-                    RectI::new(bar_x, bar_y, bar_x + fw.min(bar_w), bar_y + bar_h),
-                    bar_h as f32 * 0.5,
-                    Some((pal.wave_cobalt, 1.0)),
-                    None,
-                );
-            }
-        } else {
-            let sw = (bar_w as f32 * 0.30).round() as i32;
-            let travel = bar_w + sw;
-            let x0 = (bar_x - sw + (motion.sweep_t * travel as f32) as i32).max(bar_x);
-            let x1 = (bar_x - sw + (motion.sweep_t * travel as f32) as i32 + sw).min(bar_x + bar_w);
-            if x1 > x0 + 2 {
-                surf.round_rect(
-                    RectI::new(x0, bar_y, x1, bar_y + bar_h),
-                    bar_h as f32 * 0.5,
-                    Some((pal.wave_cobalt, 1.0)),
-                    None,
-                );
-            }
-        }
+        paint_setup_progress(snap, motion, surf, dpi, &pal);
     } else {
-        for hit in setup_action_buttons(w, h, dpi, snap) {
-            if matches!(
-                hit.btn,
-                SetupBtn::Lang | SetupBtn::Theme | SetupBtn::Min | SetupBtn::CloseWin
-            ) {
-                continue;
-            }
-            let hov = hover == Some(hit.btn);
-            let is_primary = match hit.btn {
-                SetupBtn::MaintLaunch => snap.lifecycle.models_ready,
-                SetupBtn::MaintRepair => !snap.lifecycle.models_ready,
-                SetupBtn::ReadyLaunch | SetupBtn::Retry => true,
-                _ => false,
-            };
-            let is_danger = hit.btn == SetupBtn::MaintUninstall;
-            let (bg, border, fg) = if is_primary {
-                (
-                    if hov {
-                        pal.accent_hover
-                    } else {
-                        pal.accent_fill
-                    },
-                    None,
-                    pal.ink_on_accent,
-                )
-            } else if is_danger && hov {
-                (
-                    pal.danger_soft,
-                    Some((pal.danger_accent, 0.85)),
-                    pal.danger_ink,
-                )
-            } else {
-                (
-                    if hov { pal.bg_hover } else { pal.bg_surface },
-                    Some((pal.border_strong, 0.90)),
-                    if hov {
-                        pal.ink_primary
-                    } else {
-                        pal.ink_secondary
-                    },
-                )
-            };
-            surf.elevated_pill(hit.rect, 10.0 * s, bg, border, &pal, 5.0 * s, s);
-            let lbl = match hit.btn {
-                SetupBtn::MaintLaunch | SetupBtn::ReadyLaunch => strs.btn_launch,
-                SetupBtn::MaintRepair => {
-                    if snap.lifecycle.models_ready {
-                        strs.btn_repair
-                    } else {
-                        strs.btn_finish
-                    }
-                }
-                SetupBtn::MaintUninstall => strs.btn_uninstall,
-                SetupBtn::Retry => strs.btn_retry,
-                SetupBtn::ErrorLog => strs.btn_open_log,
-                SetupBtn::ReadyClose | SetupBtn::ErrorClose => strs.btn_close,
-                _ => "",
-            };
-            txt.draw_text(
-                lbl,
-                hit.rect,
-                TextStyle::Control,
-                fg,
-                TextAlign::Center,
-                false,
-            );
-        }
+        paint_setup_buttons(snap, hover, surf, txt, dpi, &pal, strs);
     }
 
     surf.draw_ripples(&motion.ripples, s, pal.wave_cobalt);
-
-    txt.draw_text(
-        strs.brand,
-        RectI::new(sc(30), sc(12), sc(240), sc(38)),
-        TextStyle::MicroBold,
-        pal.ink_muted,
-        TextAlign::Left,
-        false,
-    );
-    txt.draw_text(
-        motion.lang.code(),
-        lang_r,
-        TextStyle::MicroBold,
-        ic_col(SetupBtn::Lang, false),
-        TextAlign::Center,
-        false,
-    );
-
     let title_y = if snap.is_busy() { sc(158) } else { sc(154) };
     txt.draw_text(
         snap.localized_title(motion.lang),

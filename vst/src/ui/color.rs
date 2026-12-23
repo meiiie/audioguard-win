@@ -147,47 +147,7 @@ pub fn contrast_ratio(a: Rgb, b: Rgb) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemePref {
-    Auto,
-    Dark,
-    Light,
-}
-
-impl ThemePref {
-    pub fn resolve_is_light(self, os_light: bool) -> bool {
-        match self {
-            Self::Auto => os_light,
-            Self::Dark => false,
-            Self::Light => true,
-        }
-    }
-
-    pub fn toggle_from(self, os_light: bool) -> Self {
-        if self.resolve_is_light(os_light) {
-            Self::Dark
-        } else {
-            Self::Light
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Dark => "dark",
-            Self::Light => "light",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "auto" | "system" => Some(Self::Auto),
-            "dark" => Some(Self::Dark),
-            "light" => Some(Self::Light),
-            _ => None,
-        }
-    }
-}
+pub use crate::domain::ThemePref;
 
 /// Complete semantic token set for Dark ("Wiii Charcoal Atelier") & Light ("Wiii Milk Porcelain").
 #[derive(Debug, Clone, Copy)]

@@ -41,6 +41,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+too_many_lines = "deny"
+cognitive_complexity = "deny"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

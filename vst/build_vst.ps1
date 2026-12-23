@@ -11,13 +11,27 @@ $outDir = Join-Path $root 'dist/vst'
 
 Push-Location $vstDir
 try {
-    # Deterministic-codebase architectural guardrails (mirrors root tools/verify.ps1)
+    # DDD 5-layer Modular Monolith & Anti-God-Code architectural guardrails (ZERO exemptions!)
     foreach ($rs in Get-ChildItem (Join-Path $vstDir 'src') -Filter '*.rs' -Recurse) {
         $txt = Get-Content -LiteralPath $rs.FullName -Raw
         $lines = $txt.Split("`n").Count
-        if ($rs.Name -ne 'dfn3_ll.rs' -and $lines -gt 800) { throw "Module size limit (>800 lines) exceeded: $($rs.FullName) ($lines lines)" }
-        if ($rs.FullName.Contains('src\ui\') -and $txt -match 'std::(fs|net|process|thread|env|io|time::Instant)|\bunsafe\b') {
-            throw "Pure UI determinism violation (I/O, wall-clock, or unsafe) in: $($rs.FullName)"
+        if ($lines -gt 600) {
+            throw "Anti-God-Code limit (>600 lines) exceeded: $($rs.FullName) ($lines lines)"
+        }
+        if ($rs.FullName.Contains('src\domain\')) {
+            if ($txt -match '\bunsafe\b|std::(fs|net|process|thread|env|io)|windows_sys|df::|crate::(dsp|app|infra|ui)\b') {
+                throw "DDD Layer 1 (domain) boundary violation in: $($rs.FullName)"
+            }
+        }
+        if ($rs.FullName.Contains('src\dsp\')) {
+            if ($txt -match 'windows_sys|crate::(app|infra|ui)\b') {
+                throw "DDD Layer 2 (dsp) boundary violation in: $($rs.FullName)"
+            }
+        }
+        if ($rs.FullName.Contains('src\ui\')) {
+            if ($txt -match 'std::(fs|net|process|thread|env|io|time::Instant)|\bunsafe\b|windows_sys|crate::(dsp|app|infra)\b') {
+                throw "DDD Layer 5 (ui) pure determinism violation in: $($rs.FullName)"
+            }
         }
     }
 

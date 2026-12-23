@@ -232,6 +232,73 @@ fn draw_closed_eye_arc(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn accumulate_ssaa_scanline(
+    poly: &[Pt],
+    y: i32,
+    x0: i32,
+    x1: i32,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+    inv_s: f32,
+    cov: &mut [u8],
+) {
+    const SUB_Y: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+    const SUB_X: [f32; 4] = [0.375, 0.875, 0.125, 0.625];
+    let mut xs = [0.0f32; 32];
+    let n = poly.len();
+    for sy_idx in 0..4 {
+        let py_local = (y as f32 + SUB_Y[sy_idx] - oy) * inv_s;
+        let mut count = 0usize;
+        let mut prev = poly[n - 1];
+        for &curr in poly {
+            let (y_a, y_b) = (prev.y, curr.y);
+            if ((y_a <= py_local && y_b > py_local) || (y_b <= py_local && y_a > py_local))
+                && count < xs.len()
+            {
+                let t = (py_local - y_a) / (y_b - y_a);
+                xs[count] = ox + (prev.x + t * (curr.x - prev.x)) * scale;
+                count += 1;
+            }
+            prev = curr;
+        }
+        if count < 2 {
+            continue;
+        }
+        xs[..count].sort_unstable_by(f32::total_cmp);
+        let sx_off = SUB_X[sy_idx];
+        for pair in xs[..count].chunks_exact(2) {
+            let (left, right) = (pair[0], pair[1]);
+            let ix0 = ((left - sx_off).ceil() as i32).max(x0);
+            let ix1 = ((right - sx_off).floor() as i32).min(x1);
+            if ix0 <= ix1 {
+                for slot in &mut cov[(ix0 - x0) as usize..=(ix1 - x0) as usize] {
+                    *slot += 4;
+                }
+            }
+            for edge_x in [left.floor() as i32, right.floor() as i32] {
+                if edge_x >= x0 && edge_x <= x1 {
+                    let idx = (edge_x - x0) as usize;
+                    let base_x = edge_x as f32;
+                    let mut exact = 0u8;
+                    for &ox_sub in &[0.125, 0.375, 0.625, 0.875] {
+                        let sx = base_x + ox_sub;
+                        if sx >= left && sx <= right {
+                            exact += 1;
+                        }
+                    }
+                    if edge_x >= ix0 && edge_x <= ix1 {
+                        cov[idx] = cov[idx].saturating_sub(4).saturating_add(exact);
+                    } else {
+                        cov[idx] = cov[idx].saturating_add(exact);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 4x4 sub-pixel rotated-grid scanline polygon rasterizer (zero heap alloc per scanline).
 fn fill_polygon_ssaa4(
     surf: &mut Surface<'_>,
@@ -248,8 +315,7 @@ fn fill_polygon_ssaa4(
     let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
     let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
     for pt in poly {
-        let tx = ox + pt.x * scale;
-        let ty = oy + pt.y * scale;
+        let (tx, ty) = (ox + pt.x * scale, oy + pt.y * scale);
         min_x = min_x.min(tx);
         max_x = max_x.max(tx);
         min_y = min_y.min(ty);
@@ -271,11 +337,6 @@ fn fill_polygon_ssaa4(
     } else {
         vec![0u8; row_w]
     };
-
-    const SUB_Y: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
-    const SUB_X: [f32; 4] = [0.375, 0.875, 0.125, 0.625];
-    let mut xs = [0.0f32; 32];
-    let n = poly.len();
     let inv_s = 1.0 / scale.max(1e-6);
 
     for y in y0..=y1 {
@@ -286,61 +347,7 @@ fn fill_polygon_ssaa4(
             cov_heap.fill(0);
             &mut cov_heap
         };
-
-        for sy_idx in 0..4 {
-            let py_local = (y as f32 + SUB_Y[sy_idx] - oy) * inv_s;
-            let mut count = 0usize;
-            let mut prev = poly[n - 1];
-            for &curr in poly {
-                let (y_a, y_b) = (prev.y, curr.y);
-                if ((y_a <= py_local && y_b > py_local) || (y_b <= py_local && y_a > py_local))
-                    && count < xs.len()
-                {
-                    let t = (py_local - y_a) / (y_b - y_a);
-                    xs[count] = ox + (prev.x + t * (curr.x - prev.x)) * scale;
-                    count += 1;
-                }
-                prev = curr;
-            }
-            if count < 2 {
-                continue;
-            }
-            xs[..count].sort_unstable_by(f32::total_cmp);
-            let sx_off = SUB_X[sy_idx];
-            for pair in xs[..count].chunks_exact(2) {
-                let left = pair[0];
-                let right = pair[1];
-                let ix0 = ((left - sx_off).ceil() as i32).max(x0);
-                let ix1 = ((right - sx_off).floor() as i32).min(x1);
-                if ix0 <= ix1 {
-                    let s_i = (ix0 - x0) as usize;
-                    let e_i = (ix1 - x0) as usize;
-                    for slot in &mut cov[s_i..=e_i] {
-                        *slot += 4;
-                    }
-                }
-                // Extra 3 sub-x taps on left/right boundary pixels for full 16-level AA
-                for edge_x in [left.floor() as i32, right.floor() as i32] {
-                    if edge_x >= x0 && edge_x <= x1 {
-                        let idx = (edge_x - x0) as usize;
-                        // Replace rough 4-tap count with exact 4 horizontal sub-taps on boundary
-                        let base_x = edge_x as f32;
-                        let mut exact = 0u8;
-                        for &ox_sub in &[0.125, 0.375, 0.625, 0.875] {
-                            let sx = base_x + ox_sub;
-                            if sx >= left && sx <= right {
-                                exact += 1;
-                            }
-                        }
-                        if edge_x >= ix0 && edge_x <= ix1 {
-                            cov[idx] = cov[idx].saturating_sub(4).saturating_add(exact);
-                        } else {
-                            cov[idx] = cov[idx].saturating_add(exact);
-                        }
-                    }
-                }
-            }
-        }
+        accumulate_ssaa_scanline(poly, y, x0, x1, ox, oy, scale, inv_s, cov);
 
         for (i, &c) in cov.iter().enumerate() {
             if c == 0 {

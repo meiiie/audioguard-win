@@ -1,6 +1,6 @@
 //! Pure `#![forbid(unsafe_code)]` reusable control primitives for Deck & Settings views.
 
-use crate::prefs::HotkeySlot;
+use crate::domain::HotkeySlot;
 
 use super::color::Palette;
 use super::deck_view::{HitTarget, TextAlign, TextSink, TextStyle, draw_focus_ring, scale_px};
@@ -206,6 +206,7 @@ pub fn paint_feature_bar(
     surf: &mut Surface<'_>,
     txt: &mut dyn TextSink,
     hits: &mut Vec<HitTarget>,
+    top_y: i32,
     pad: i32,
     w: i32,
     dpi: u32,
@@ -215,7 +216,7 @@ pub fn paint_feature_bar(
 ) {
     let s = dpi as f32 / 96.0;
     let sc = |v: i32| scale_px(v, dpi);
-    let bar_r = RectI::new(pad, sc(486), w - pad, sc(536));
+    let bar_r = RectI::new(pad, top_y, w - pad, top_y + sc(50));
     surf.round_rect(
         bar_r,
         12.0 * s,

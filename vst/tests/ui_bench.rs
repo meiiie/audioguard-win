@@ -1,9 +1,8 @@
-use audioguard_vst::ipc::LiveControlState;
-use audioguard_vst::ui::color::{Rgb, ThemePref};
+use audioguard_vst::domain::{Lang, LiveControlState, ThemePref};
+use audioguard_vst::ui::color::Rgb;
 use audioguard_vst::ui::deck_view::{
     BASE_H, BASE_W, HitTarget, TextAlign, TextSink, TextStyle, paint_deck, scale_px,
 };
-use audioguard_vst::ui::i18n::Lang;
 use audioguard_vst::ui::state::{DeckModel, SystemStatus, View};
 use audioguard_vst::ui::surface::Surface;
 use std::time::Instant;
@@ -37,6 +36,7 @@ fn measure_ui_frame_times_at_125_dpi() {
         ("Control_Dark", View::Control, ThemePref::Dark),
         ("Control_Light", View::Control, ThemePref::Light),
         ("Setup_Dark", View::Setup, ThemePref::Dark),
+        ("Settings_Dark", View::Settings, ThemePref::Dark),
     ] {
         let mut m = DeckModel::new(
             view,
@@ -49,6 +49,7 @@ fn measure_ui_frame_times_at_125_dpi() {
         m.vst_live = true;
         m.wave.voice_amp = 0.78;
         m.wave.noise_amp = 0.42;
+        m.meter.step_gr(16.5, true, false, 0.033, false);
         let iters = 40;
         let t0 = Instant::now();
         for i in 0..iters {
@@ -59,5 +60,9 @@ fn measure_ui_frame_times_at_125_dpi() {
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
         println!("UI_BENCH {name:<15} {w}x{h}: {ms:.3} ms/frame");
+        assert!(
+            ms < 8.0,
+            "UI frame exceeded 8 ms budget for {name}: {ms:.3}"
+        );
     }
 }

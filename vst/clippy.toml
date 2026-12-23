@@ -1,0 +1,7 @@
+# Strict anti-god-code and panic-freedom thresholds for the `audioguard-vst` modular monolith.
+too-many-lines-threshold = 100
+cognitive-complexity-threshold = 25
+too-many-arguments-threshold = 9
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

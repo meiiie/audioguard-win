@@ -1,10 +1,12 @@
-//! Measure actual heap allocations inside `VstProcessor::process_stereo` after initialization.
+//! Measure actual heap allocations inside `VstProcessor::process_stereo` after initialization
+//! across all 4 DSP modes (Speech, Universal, Singing v6, Singing v7).
 
-use audio_core::HOP;
-use audioguard_vst::engine::{PARAM_ENABLED, PARAM_MODE, PARAM_MUTE, VstProcessor};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use audio_core::HOP;
+use audioguard_vst::dsp::{PARAM_ENABLED, PARAM_MODE, PARAM_MUTE, VstProcessor};
 
 struct CountingAlloc;
 
@@ -40,13 +42,13 @@ fn hot_path_process_stereo_allocations() {
     let mut out_l = [0.0f32; HOP];
     let mut out_r = [0.0f32; HOP];
 
-    // Warm up one hop per mode before counting
-    for &mode in &[0.0f32, 0.5, 1.0] {
+    let modes = [0.0f32, 0.35, 0.70, 1.0];
+    for &mode in &modes {
         proc.set_param(PARAM_MODE, mode);
         proc.process_stereo(&inp, Some(&inp), &mut out_l, Some(&mut out_r), false);
     }
 
-    for &mode in &[0.0f32, 0.5, 1.0] {
+    for &mode in &modes {
         proc.set_param(PARAM_MODE, mode);
         ALLOC_COUNT.store(0, Ordering::SeqCst);
         COUNTING.store(true, Ordering::SeqCst);

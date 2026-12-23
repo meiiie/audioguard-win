@@ -3,8 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub const MODEL_SLOT_STOCK: u8 = 0;
-pub const MODEL_SLOT_H4_BETA: u8 = 1;
+use crate::domain::{MODEL_SLOT_H4_BETA, MODEL_SLOT_STOCK};
 
 pub fn has_ll_models(dir: &Path) -> bool {
     dir.join("enc.onnx").is_file()
@@ -93,13 +92,10 @@ fn push_slot_roots(candidates: &mut Vec<PathBuf>, sub: &str, app_dir: Option<&Pa
     }
 }
 
-/// Discover the Stock `DFN3-LL` (`ll/`) ONNX model folder safely inside `audiodg.exe` or Desktop.
 pub fn discover_models_dir() -> Option<PathBuf> {
     discover_models_dir_for_slot(MODEL_SLOT_STOCK, None)
 }
 
-/// Discover models for a given slot (`0 = Stock DFN3-LL`, `1 = P41_H4 Beta`).
-/// Falls back to `None` for slot 1 if `ll_h4` is not installed (caller keeps Stock active).
 pub fn discover_models_dir_for_slot(slot: u8, app_dir: Option<&Path>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if slot == MODEL_SLOT_H4_BETA {

@@ -3,11 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_env = "msvc")]
     {
-        let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
-        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+        let manifest_dir = env::var("CARGO_MANIFEST_DIR")?;
+        let out_dir = PathBuf::from(env::var("OUT_DIR")?);
 
         println!("cargo:rerun-if-changed=audioguard_vst.def");
         println!("cargo:rerun-if-changed=build.rs");
@@ -15,11 +15,8 @@ fn main() {
 
         // Procedurally generate 8-resolution AudioGuard x The Wiii Lab Neko Peek icon
         // (16, 20, 24, 32, 48, 64, 128 px DIB + 256 px PNG) inside OUT_DIR — zero binary files in Git.
-        let ico_path = out_dir.join("audioguard.ico");
-        fs::write(&ico_path, build_audioguard_ico()).expect("write audioguard.ico");
-
-        let manifest_path = out_dir.join("audioguard.manifest");
-        fs::write(&manifest_path, WINDOWS_MANIFEST).expect("write audioguard.manifest");
+        fs::write(out_dir.join("audioguard.ico"), build_audioguard_ico())?;
+        fs::write(out_dir.join("audioguard.manifest"), WINDOWS_MANIFEST)?;
 
         if let Some(rc_exe) = find_rc_exe() {
             compile_res(
@@ -29,7 +26,7 @@ fn main() {
                 "AudioGuard",
                 "AudioGuard Real-Time Microphone Denoiser",
                 "audioguard_deck.exe",
-            );
+            )?;
             compile_res(
                 &rc_exe,
                 &out_dir,
@@ -37,13 +34,14 @@ fn main() {
                 "AudioGuard Setup",
                 "AudioGuard 1-Click Installer",
                 "AudioGuardSetup.exe",
-            );
+            )?;
         } else {
             println!(
                 "cargo:warning=Windows SDK rc.exe not found; skipping PE icon/version resources"
             );
         }
     }
+    Ok(())
 }
 
 #[cfg(target_env = "msvc")]
@@ -80,7 +78,7 @@ fn compile_res(
     product_name: &str,
     file_desc: &str,
     orig_name: &str,
-) {
+) -> Result<(), Box<dyn std::error::Error>> {
     let rc_path = out_dir.join(format!("{bin_name}.rc"));
     let res_path = out_dir.join(format!("{bin_name}.res"));
     let rc_content = format!(
@@ -116,19 +114,18 @@ BEGIN
 END
 "#
     );
-    fs::write(&rc_path, rc_content).expect("write rc file");
+    fs::write(&rc_path, rc_content)?;
     let status = Command::new(rc_exe)
         .current_dir(out_dir)
         .args(["/nologo", "/fo"])
         .arg(&res_path)
         .arg(&rc_path)
-        .status()
-        .expect("invoke rc.exe");
-    assert!(
-        status.success(),
-        "rc.exe failed for {bin_name} with status {status}"
-    );
+        .status()?;
+    if !status.success() {
+        return Err(format!("rc.exe failed for {bin_name} with status {status}").into());
+    }
     println!("cargo:rustc-link-arg-bin={bin_name}={}", res_path.display());
+    Ok(())
 }
 
 #[cfg(target_env = "msvc")]
@@ -168,7 +165,6 @@ fn build_audioguard_ico() -> Vec<u8> {
         let rgba = render_brand_rgba(sz, &polys);
         entries.push((sz, encode_ico_dib(sz, &rgba)));
     }
-    // 256x256 PNG-in-ICO entry for crisp Windows 11 Extra Large Explorer & Installer icons
     let rgba256 = render_brand_rgba(256, &polys);
     entries.push((256, encode_png_rgba(256, 256, &rgba256)));
 
@@ -218,9 +214,6 @@ impl NekoPolys {
     }
 }
 
-/// Renders top-down RGBA (`[r,g,b,a]`) of the AudioGuard x The Wiii Lab squircle app icon:
-/// warm charcoal squircle (#242424), Sky-Cobalt outer acoustic shield arc, and exact
-/// 4x4-SSAA canonical Neko Peek on-dark mark (`BRAND_SYSTEM.md`).
 #[cfg(target_env = "msvc")]
 fn render_brand_rgba(sz: u32, polys: &NekoPolys) -> Vec<u8> {
     let n = sz as usize;
@@ -228,7 +221,6 @@ fn render_brand_rgba(sz: u32, polys: &NekoPolys) -> Vec<u8> {
     let half = sz as f32 * 0.5;
     let inv = 1.0 / (sz as f32 * 0.465);
 
-    // 1. Warm Charcoal squircle + delicate Sky-Cobalt acoustic shield rim
     for y in 0..n {
         let ny = (y as f32 + 0.5 - half) * inv;
         for x in 0..n {
@@ -238,13 +230,11 @@ fn render_brand_rgba(sz: u32, polys: &NekoPolys) -> Vec<u8> {
             if edge_cov <= 0.002 {
                 continue;
             }
-            // Warm charcoal studio depth with subtle vertical sheen
             let sheen = (0.5 - ny * 0.5).clamp(0.0, 1.0);
             let mut r = 32.0 + sheen * 11.0;
             let mut g = 31.0 + sheen * 10.0;
             let mut b = 30.0 + sheen * 10.0;
 
-            // Subtle Sky (#BBDDF2) -> Cobalt acoustic rim framing the squircle
             let rim_d = (sq - 0.945).abs();
             let rim_w = (0.048 + 1.1 / sz as f32).min(0.11);
             let rim = (1.0 - rim_d / rim_w).clamp(0.0, 1.0);
@@ -267,7 +257,6 @@ fn render_brand_rgba(sz: u32, polys: &NekoPolys) -> Vec<u8> {
         }
     }
 
-    // 2. Canonical Neko Peek on-dark mark with >= 1 eye-width clear space (`scale = 0.76`)
     let scale = (sz as f32 * 0.76) / 256.0;
     let ox = half - 128.0 * scale;
     let oy = half - 128.0 * scale;
@@ -329,34 +318,9 @@ fn paint_poly_rgba(
             if rgba[idx + 3] == 0 {
                 continue;
             }
-            let mut hits = 0u8;
-            for &sy in &[0.125f32, 0.375, 0.625, 0.875] {
-                let py = (y as f32 + sy - oy) * inv_s;
-                xs.clear();
-                let mut prev = poly[poly.len() - 1];
-                for &curr in poly {
-                    if (prev.1 <= py && curr.1 > py) || (curr.1 <= py && prev.1 > py) {
-                        let t = (py - prev.1) / (curr.1 - prev.1);
-                        xs.push(ox + (prev.0 + t * (curr.0 - prev.0)) * scale);
-                    }
-                    prev = curr;
-                }
-                if xs.len() < 2 {
-                    continue;
-                }
-                xs.sort_unstable_by(f32::total_cmp);
-                for &sx in &[0.125f32, 0.375, 0.625, 0.875] {
-                    let px = x as f32 + sx;
-                    for pair in xs.chunks_exact(2) {
-                        if px >= pair[0] && px <= pair[1] {
-                            hits += 1;
-                            break;
-                        }
-                    }
-                }
-            }
+            let hits = ssaa_poly_hits(x, y, poly, ox, oy, scale, inv_s, &mut xs);
             if hits > 0 {
-                let a = hits as f32 / 16.0;
+                let a = f32::from(hits) / 16.0;
                 let inv = 1.0 - a;
                 for c in 0..3 {
                     rgba[idx + c] = (rgba[idx + c] as f32 * inv + col[c] as f32 * a).round() as u8;
@@ -364,6 +328,47 @@ fn paint_poly_rgba(
             }
         }
     }
+}
+
+#[cfg(target_env = "msvc")]
+#[allow(clippy::too_many_arguments)]
+fn ssaa_poly_hits(
+    x: usize,
+    y: usize,
+    poly: &[(f32, f32)],
+    ox: f32,
+    oy: f32,
+    scale: f32,
+    inv_s: f32,
+    xs: &mut Vec<f32>,
+) -> u8 {
+    let mut hits = 0u8;
+    for &sy in &[0.125f32, 0.375, 0.625, 0.875] {
+        let py = (y as f32 + sy - oy) * inv_s;
+        xs.clear();
+        let mut prev = poly[poly.len() - 1];
+        for &curr in poly {
+            if (prev.1 <= py && curr.1 > py) || (curr.1 <= py && prev.1 > py) {
+                let t = (py - prev.1) / (curr.1 - prev.1);
+                xs.push(ox + (prev.0 + t * (curr.0 - prev.0)) * scale);
+            }
+            prev = curr;
+        }
+        if xs.len() < 2 {
+            continue;
+        }
+        xs.sort_unstable_by(f32::total_cmp);
+        for &sx in &[0.125f32, 0.375, 0.625, 0.875] {
+            let px = x as f32 + sx;
+            for pair in xs.chunks_exact(2) {
+                if px >= pair[0] && px <= pair[1] {
+                    hits += 1;
+                    break;
+                }
+            }
+        }
+    }
+    hits
 }
 
 #[cfg(target_env = "msvc")]
@@ -393,30 +398,32 @@ fn paint_ellipse_rgba(rgba: &mut [u8], n: usize, cx: f32, cy: f32, rx: f32, ry: 
 }
 
 #[cfg(target_env = "msvc")]
+fn next_cubic_num(bytes: &[u8], pos: &mut usize) -> Option<f32> {
+    while *pos < bytes.len() && matches!(bytes[*pos], b' ' | b',' | b'\t' | b'\n' | b'\r') {
+        *pos += 1;
+    }
+    let s = *pos;
+    if *pos < bytes.len() && matches!(bytes[*pos], b'+' | b'-') {
+        *pos += 1;
+    }
+    let mut d_ok = false;
+    while *pos < bytes.len() && (bytes[*pos].is_ascii_digit() || bytes[*pos] == b'.') {
+        if bytes[*pos].is_ascii_digit() {
+            d_ok = true;
+        }
+        *pos += 1;
+    }
+    if !d_ok {
+        *pos = s;
+        return None;
+    }
+    std::str::from_utf8(&bytes[s..*pos]).ok()?.parse().ok()
+}
+
+#[cfg(target_env = "msvc")]
 fn parse_cubics(d: &str) -> Vec<(f32, f32)> {
     let bytes = d.as_bytes();
     let mut pos = 0usize;
-    let next_num = |p: &mut usize| -> Option<f32> {
-        while *p < bytes.len() && matches!(bytes[*p], b' ' | b',' | b'\t' | b'\n' | b'\r') {
-            *p += 1;
-        }
-        let s = *p;
-        if *p < bytes.len() && matches!(bytes[*p], b'+' | b'-') {
-            *p += 1;
-        }
-        let mut d_ok = false;
-        while *p < bytes.len() && (bytes[*p].is_ascii_digit() || bytes[*p] == b'.') {
-            if bytes[*p].is_ascii_digit() {
-                d_ok = true;
-            }
-            *p += 1;
-        }
-        if !d_ok {
-            *p = s;
-            return None;
-        }
-        std::str::from_utf8(&bytes[s..*p]).ok()?.parse().ok()
-    };
     let mut pts = Vec::new();
     let mut cmd = 0u8;
     let (mut cx, mut cy) = (0.0f32, 0.0f32);
@@ -430,7 +437,10 @@ fn parse_cubics(d: &str) -> Vec<(f32, f32)> {
         }
         match cmd {
             b'M' => {
-                let (Some(x), Some(y)) = (next_num(&mut pos), next_num(&mut pos)) else {
+                let (Some(x), Some(y)) = (
+                    next_cubic_num(bytes, &mut pos),
+                    next_cubic_num(bytes, &mut pos),
+                ) else {
                     break;
                 };
                 cx = x;
@@ -439,12 +449,12 @@ fn parse_cubics(d: &str) -> Vec<(f32, f32)> {
             }
             b'C' | b'c' => {
                 let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
-                    next_num(&mut pos),
-                    next_num(&mut pos),
-                    next_num(&mut pos),
-                    next_num(&mut pos),
-                    next_num(&mut pos),
-                    next_num(&mut pos),
+                    next_cubic_num(bytes, &mut pos),
+                    next_cubic_num(bytes, &mut pos),
+                    next_cubic_num(bytes, &mut pos),
+                    next_cubic_num(bytes, &mut pos),
+                    next_cubic_num(bytes, &mut pos),
+                    next_cubic_num(bytes, &mut pos),
                 ) else {
                     break;
                 };
@@ -507,17 +517,16 @@ fn encode_ico_dib(sz: u32, rgba: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// Pure-Rust RFC 1950 zlib-stored PNG encoder (zero external crate deps) for 256x256 ICO frame.
 #[cfg(target_env = "msvc")]
 fn encode_png_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
     for y in 0..h as usize {
-        raw.push(0); // filter type 0 (None)
+        raw.push(0);
         let row_s = y * w as usize * 4;
         raw.extend_from_slice(&rgba[row_s..row_s + w as usize * 4]);
     }
     let mut z = Vec::with_capacity(raw.len() + 64);
-    z.extend_from_slice(&[0x78, 0x01]); // zlib header (no compression)
+    z.extend_from_slice(&[0x78, 0x01]);
     let mut s1 = 1u32;
     let mut s2 = 0u32;
     for &b in &raw {

@@ -1,44 +1,14 @@
-//! Lock-free cross-session IPC (Session 1 user Deck <-> Session 0 `audiodg.exe` VST2 plugin).
+//! Pure 32-byte CRC32-protected binary wire codecs for cross-session VST2 <-> Deck IPC.
 //!
-//! Uses `C:\Users\Public\AudioGuard\` (standard Windows ACLs grant both `NT AUTHORITY\INTERACTIVE`
-//! and `NT AUTHORITY\SERVICE` read/write access with zero admin privileges at runtime).
-//! Every payload is fixed 32 bytes protected by magic bytes + CRC32 so torn writes are rejected.
+//! Zero filesystem, zero env, zero OS calls: persistence lives in `infra::ipc_store`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+#![forbid(unsafe_code)]
+
+use super::audio_types::ShieldMode;
 
 pub const CTRL_MAGIC: u32 = 0x4147_4C56; // "AGLV"
 pub const TELEM_MAGIC: u32 = 0x4147_544D; // "AGTM"
 pub const PAYLOAD_BYTES: usize = 32;
-
-pub fn default_ipc_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("AUDIOGUARD_IPC_DIR")
-        && !override_dir.trim().is_empty()
-    {
-        return PathBuf::from(override_dir);
-    }
-    if let Ok(public_dir) = std::env::var("PUBLIC")
-        && !public_dir.trim().is_empty()
-    {
-        return PathBuf::from(public_dir).join("AudioGuard");
-    }
-    PathBuf::from(r"C:\Users\Public\AudioGuard")
-}
-
-pub fn control_file_path(dir: &Path) -> PathBuf {
-    dir.join("live_state.bin")
-}
-
-pub fn telemetry_file_path(dir: &Path) -> PathBuf {
-    dir.join("live_telemetry.bin")
-}
-
-pub fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
 
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -83,21 +53,11 @@ impl Default for LiveControlState {
 
 impl LiveControlState {
     pub fn mode_param(self) -> f32 {
-        match self.mode {
-            0 => 0.0,
-            1 => 0.35,
-            2 => 0.70,
-            _ => 1.0,
-        }
+        ShieldMode::from_u32(self.mode).to_param()
     }
 
     pub fn mode_name(self) -> &'static str {
-        match self.mode {
-            0 => "Speech (DFN3-LL)",
-            1 => "Universal (v4.1)",
-            2 => "Singing (v6 SST)",
-            _ => "Singing Max (v7 MR-TSRC)",
-        }
+        ShieldMode::from_u32(self.mode).full_name()
     }
 
     pub fn att_db(self) -> f32 {
@@ -156,19 +116,6 @@ impl LiveControlState {
             model_slot: (extra & 0xFF).min(1) as u8,
         })
     }
-
-    pub fn read_from(dir: &Path) -> Option<Self> {
-        let data = fs::read(control_file_path(dir)).ok()?;
-        Self::decode(&data)
-    }
-
-    pub fn write_to(self, dir: &Path) -> Result<(), String> {
-        fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        let target = control_file_path(dir);
-        let bytes = self.encode();
-        // Direct 32-byte write (atomic on NTFS sector, avoids rename ACL/lock races with LOCAL SERVICE)
-        fs::write(&target, bytes).map_err(|e| format!("write {}: {e}", target.display()))
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -181,15 +128,33 @@ pub struct LiveTelemetry {
     pub muted: bool,
     pub has_models: bool,
     pub mode: u32,
+    pub cough_active: bool,
+    pub limiter_active: bool,
+    pub gr_db_x4: u8, // 0..=255 -> 0.00..=63.75 dB real gain reduction
 }
 
 impl LiveTelemetry {
+    pub fn gr_db(self) -> f32 {
+        f32::from(self.gr_db_x4) * 0.25
+    }
+
+    pub fn pack_gr_db(db: f32) -> u8 {
+        if db.is_finite() {
+            (db.clamp(0.0, 63.75) * 4.0).round() as u8
+        } else {
+            0
+        }
+    }
+
     pub fn encode(self) -> [u8; PAYLOAD_BYTES] {
         let mut buf = [0u8; PAYLOAD_BYTES];
         let flags = u32::from(self.enabled)
             | (u32::from(self.muted) << 1)
             | (u32::from(self.has_models) << 2)
-            | ((self.mode.min(3)) << 4);
+            | ((self.mode.min(3)) << 4)
+            | (u32::from(self.cough_active) << 6)
+            | (u32::from(self.limiter_active) << 7)
+            | (u32::from(self.gr_db_x4) << 8);
         buf[0..4].copy_from_slice(&TELEM_MAGIC.to_le_bytes());
         buf[4..12].copy_from_slice(&self.heartbeat_ms.to_le_bytes());
         buf[12..16].copy_from_slice(&self.in_peak.clamp(0.0, 1.0).to_bits().to_le_bytes());
@@ -229,22 +194,13 @@ impl LiveTelemetry {
             muted: (flags & 2) != 0,
             has_models: (flags & 4) != 0,
             mode: ((flags >> 4) & 3).min(3),
+            cough_active: (flags & 64) != 0,
+            limiter_active: (flags & 128) != 0,
+            gr_db_x4: ((flags >> 8) & 0xFF) as u8,
         })
     }
 
-    pub fn read_from(dir: &Path) -> Option<Self> {
-        let data = fs::read(telemetry_file_path(dir)).ok()?;
-        Self::decode(&data)
-    }
-
-    pub fn write_to(self, dir: &Path) {
-        if fs::create_dir_all(dir).is_ok() {
-            let _ = fs::write(telemetry_file_path(dir), self.encode());
-        }
-    }
-
-    pub fn is_fresh(self) -> bool {
-        let now = now_unix_ms();
-        now.saturating_sub(self.heartbeat_ms) <= 1_200
+    pub fn is_fresh_at(self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.heartbeat_ms) <= 1_200
     }
 }

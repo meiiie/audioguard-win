@@ -1,11 +1,91 @@
-//! Pure, deterministic persistent preferences & customizable global hotkey bindings.
+//! Pure, deterministic persistent preferences, appearance enums, and global hotkey bindings.
 //!
 //! Backward compatible with legacy `prefs.ini` files containing only `lang=` and `theme=`.
 
 #![forbid(unsafe_code)]
 
-use crate::ui::color::ThemePref;
-use crate::ui::i18n::Lang;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    Vi,
+    En,
+}
+
+impl Lang {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Vi => Self::En,
+            Self::En => Self::Vi,
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Vi => "VI",
+            Self::En => "EN",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "vi" | "vn" | "vi-vn" | "vietnamese" => Some(Self::Vi),
+            "en" | "en-us" | "en-gb" | "english" => Some(Self::En),
+            _ => None,
+        }
+    }
+
+    /// Detect Vietnamese from Windows `LANGID` primary language ID (`0x2A` = Vietnamese).
+    pub const fn from_win32_langid(lang_id: u16) -> Self {
+        if (lang_id & 0x03FF) == 0x002A {
+            Self::Vi
+        } else {
+            Self::En
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePref {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+impl ThemePref {
+    pub const fn resolve_is_light(self, os_light: bool) -> bool {
+        match self {
+            Self::Auto => os_light,
+            Self::Dark => false,
+            Self::Light => true,
+        }
+    }
+
+    pub const fn toggle_from(self, os_light: bool) -> Self {
+        if self.resolve_is_light(os_light) {
+            Self::Dark
+        } else {
+            Self::Light
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "system" => Some(Self::Auto),
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+}
 
 pub const MOD_BIT_ALT: u32 = 0x0001;
 pub const MOD_BIT_CTRL: u32 = 0x0002;
@@ -96,32 +176,30 @@ impl HotkeySpec {
         let is_fn = vk >= VK_F1 && vk <= VK_F12;
         let is_alnum =
             (vk >= b'A' as u32 && vk <= b'Z' as u32) || (vk >= b'0' as u32 && vk <= b'9' as u32);
-        if is_fn {
-            return Some(Self { mods, vk });
-        }
-        if is_alnum && (ctrl || alt) {
+        if is_fn || (is_alnum && (ctrl || alt)) {
             return Some(Self { mods, vk });
         }
         None
     }
 
-    pub fn format_label(self) -> String {
-        let mut parts: Vec<&str> = Vec::with_capacity(4);
+    /// Returns individual keycap tokens (e.g., `["Ctrl", "Alt", "N"]`) for tactile UI rendering.
+    pub fn keycap_tokens(self) -> Vec<String> {
+        let mut parts: Vec<String> = Vec::with_capacity(4);
         if (self.mods & MOD_BIT_CTRL) != 0 {
-            parts.push("Ctrl");
+            parts.push("Ctrl".into());
         }
         if (self.mods & MOD_BIT_ALT) != 0 {
-            parts.push("Alt");
+            parts.push("Alt".into());
         }
         if (self.mods & MOD_BIT_SHIFT) != 0 {
-            parts.push("Shift");
+            parts.push("Shift".into());
         }
-        let key_str = vk_to_label(self.vk);
-        if parts.is_empty() {
-            key_str
-        } else {
-            format!("{}+{}", parts.join("+"), key_str)
-        }
+        parts.push(vk_to_label(self.vk));
+        parts
+    }
+
+    pub fn format_label(self) -> String {
+        self.keycap_tokens().join("+")
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -135,9 +213,7 @@ impl HotkeySpec {
                 "CTRL" | "CONTROL" => ctrl = true,
                 "ALT" => alt = true,
                 "SHIFT" => shift = true,
-                _ => {
-                    vk = label_to_vk(&up);
-                }
+                _ => vk = label_to_vk(&up),
             }
         }
         Self::from_capture(ctrl, alt, shift, vk?)
@@ -162,11 +238,8 @@ fn label_to_vk(up: &str) -> Option<u32> {
         return Some(VK_F1 + n - 1);
     }
     let bytes = up.as_bytes();
-    if bytes.len() == 1 {
-        let b = bytes[0];
-        if b.is_ascii_uppercase() || b.is_ascii_digit() {
-            return Some(u32::from(b));
-        }
+    if bytes.len() == 1 && (bytes[0].is_ascii_uppercase() || bytes[0].is_ascii_digit()) {
+        return Some(u32::from(bytes[0]));
     }
     None
 }
@@ -330,59 +403,43 @@ impl AppPrefs {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
-            let key = k.trim();
-            let val = v.trim();
-            match key {
-                "lang" => p.lang = Lang::parse(val),
-                "theme" => p.theme = ThemePref::parse(val),
-                "hk_filter" => {
-                    if let Some(h) = HotkeySpec::parse(val) {
-                        p.hotkeys[HotkeySlot::ToggleFilter.index()] = h;
-                    }
-                }
-                "hk_mode" => {
-                    if let Some(h) = HotkeySpec::parse(val) {
-                        p.hotkeys[HotkeySlot::CycleMode.index()] = h;
-                    }
-                }
-                "hk_mute" => {
-                    if let Some(h) = HotkeySpec::parse(val) {
-                        p.hotkeys[HotkeySlot::ToggleMute.index()] = h;
-                    }
-                }
-                "hk_att" => {
-                    if let Some(h) = HotkeySpec::parse(val) {
-                        p.hotkeys[HotkeySlot::CycleAtt.index()] = h;
-                    }
-                }
-                "hk_dictate" => {
-                    if let Some(h) = HotkeySpec::parse(val) {
-                        p.hotkeys[HotkeySlot::ToggleDictate.index()] = h;
-                    }
-                }
-                "dictate_engine" => {
-                    if let Some(e) = DictateEnginePref::parse(val) {
-                        p.dictate_engine = e;
-                    }
-                }
-                "dictate_gesture" => {
-                    if let Some(g) = DictateGesturePref::parse(val) {
-                        p.dictate_gesture = g;
-                    }
-                }
-                "dictate_hud" => p.dictate_hud = parse_bool(val, true),
-                "cough_guard" => p.cough_guard = parse_bool(val, true),
-                "model_slot" => {
-                    if let Ok(n) = val.parse::<u8>() {
-                        p.model_slot = n.min(1);
-                    }
-                }
-                "mic_device" => p.mic_device = val.to_string(),
-                "autostart" => p.autostart = parse_bool(val, true),
-                _ => {}
-            }
+            p.apply_ini_kv(k.trim(), v.trim());
         }
         p
+    }
+
+    fn apply_ini_kv(&mut self, key: &str, val: &str) {
+        match key {
+            "lang" => self.lang = Lang::parse(val),
+            "theme" => self.theme = ThemePref::parse(val),
+            "hk_filter" | "hk_mode" | "hk_mute" | "hk_att" | "hk_dictate" => {
+                if let Some(h) = HotkeySpec::parse(val)
+                    && let Some(slot) = HotkeySlot::ALL.into_iter().find(|s| s.key_name() == key)
+                {
+                    self.hotkeys[slot.index()] = h;
+                }
+            }
+            "dictate_engine" => {
+                if let Some(e) = DictateEnginePref::parse(val) {
+                    self.dictate_engine = e;
+                }
+            }
+            "dictate_gesture" => {
+                if let Some(g) = DictateGesturePref::parse(val) {
+                    self.dictate_gesture = g;
+                }
+            }
+            "dictate_hud" => self.dictate_hud = parse_bool(val, true),
+            "cough_guard" => self.cough_guard = parse_bool(val, true),
+            "model_slot" => {
+                if let Ok(n) = val.parse::<u8>() {
+                    self.model_slot = n.min(1);
+                }
+            }
+            "mic_device" => self.mic_device = val.to_string(),
+            "autostart" => self.autostart = parse_bool(val, true),
+            _ => {}
+        }
     }
 }
 
@@ -405,13 +462,15 @@ mod tests {
             prefs.hotkey(HotkeySlot::ToggleDictate).format_label(),
             "Ctrl+Alt+D"
         );
+        assert_eq!(
+            prefs.hotkey(HotkeySlot::ToggleFilter).keycap_tokens(),
+            vec!["Ctrl", "Alt", "N"]
+        );
         let f9 = HotkeySpec::parse("F9").expect("F9 valid");
         assert_eq!(f9.format_label(), "F9");
         assert!(prefs.set_hotkey(HotkeySlot::ToggleDictate, f9));
-        // Duplicate assignment must be rejected cleanly
         let dup = prefs.hotkey(HotkeySlot::ToggleMute);
         assert!(!prefs.set_hotkey(HotkeySlot::ToggleDictate, dup));
-        // Bare letter without Ctrl/Alt must be rejected
         assert!(HotkeySpec::from_capture(false, false, false, b'A' as u32).is_none());
     }
 
@@ -424,10 +483,10 @@ mod tests {
         assert_eq!(legacy.dictate_engine, DictateEnginePref::ZipformerVi);
 
         let mut p = AppPrefs::default();
-        p.set_hotkey(
-            HotkeySlot::ToggleMute,
-            HotkeySpec::parse("Ctrl+Shift+K").unwrap(),
-        );
+        let Some(k) = HotkeySpec::parse("Ctrl+Shift+K") else {
+            panic!("valid hotkey");
+        };
+        p.set_hotkey(HotkeySlot::ToggleMute, k);
         p.dictate_engine = DictateEnginePref::AutoVi;
         p.dictate_gesture = DictateGesturePref::Hold;
         p.dictate_hud = false;
@@ -436,8 +495,7 @@ mod tests {
         p.mic_device = "Microphone Array (Realtek)".into();
         p.autostart = false;
 
-        let encoded = p.encode_ini(Lang::Vi, ThemePref::Light);
-        let decoded = AppPrefs::decode_ini(&encoded);
+        let decoded = AppPrefs::decode_ini(&p.encode_ini(Lang::Vi, ThemePref::Light));
         assert_eq!(decoded.lang, Some(Lang::Vi));
         assert_eq!(decoded.theme, Some(ThemePref::Light));
         assert_eq!(decoded.hotkeys, p.hotkeys);

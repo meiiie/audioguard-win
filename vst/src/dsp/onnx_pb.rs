@@ -1,7 +1,6 @@
 //! Minimal zero-dependency ONNX Protobuf wire reader for float32 initializers and Constant nodes.
-//!
-//! Reads `ModelProto.graph` (field 7) -> `GraphProto.initializer` (field 5) and
-//! `GraphProto.node` (field 1, `op_type == "Constant"`, `attribute[name == "value"].t`).
+
+#![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 use std::fs;
@@ -105,9 +104,7 @@ fn parse_tensor_f32(buf: &[u8]) -> Result<(String, Vec<f32>), String> {
 
     while !r.eof() {
         let tag = r.read_varint()?;
-        let field = tag >> 3;
-        let wire = tag & 7;
-        match (field, wire) {
+        match (tag >> 3, tag & 7) {
             (2, 0) => data_type = r.read_varint()?,
             (4, 2) => {
                 let bytes = r.read_bytes()?;
@@ -120,16 +117,12 @@ fn parse_tensor_f32(buf: &[u8]) -> Result<(String, Vec<f32>), String> {
                 }
             }
             (4, 5) => float_data.push(r.read_f32()?),
-            (8, 2) => {
-                let s = r.read_bytes()?;
-                name = String::from_utf8_lossy(s).into_owned();
-            }
+            (8, 2) => name = String::from_utf8_lossy(r.read_bytes()?).into_owned(),
             (9, 2) => raw_data = Some(r.read_bytes()?),
-            _ => r.skip_field(wire)?,
+            (_, wire) => r.skip_field(wire)?,
         }
     }
 
-    // ONNX TensorProto::DataType::FLOAT == 1 (or omitted if float_data populated)
     if !float_data.is_empty() {
         return Ok((name, float_data));
     }
@@ -156,18 +149,14 @@ fn parse_attr_value_tensor(buf: &[u8]) -> Result<Option<Vec<f32>>, String> {
     let mut r = Reader::new(buf);
     let mut is_value = false;
     let mut tensor_bytes: Option<&[u8]> = None;
-
     while !r.eof() {
         let tag = r.read_varint()?;
-        let field = tag >> 3;
-        let wire = tag & 7;
-        match (field, wire) {
+        match (tag >> 3, tag & 7) {
             (1, 2) => is_value = r.read_bytes()? == b"value",
             (5, 2) => tensor_bytes = Some(r.read_bytes()?),
-            _ => r.skip_field(wire)?,
+            (_, wire) => r.skip_field(wire)?,
         }
     }
-
     if is_value && let Some(tb) = tensor_bytes {
         let (_, vals) = parse_tensor_f32(tb)?;
         if !vals.is_empty() {
@@ -182,12 +171,9 @@ fn parse_constant_node(buf: &[u8]) -> Result<Option<(String, Vec<f32>)>, String>
     let mut first_output: Option<String> = None;
     let mut is_constant = false;
     let mut attrs: Vec<&[u8]> = Vec::new();
-
     while !r.eof() {
         let tag = r.read_varint()?;
-        let field = tag >> 3;
-        let wire = tag & 7;
-        match (field, wire) {
+        match (tag >> 3, tag & 7) {
             (2, 2) => {
                 let s = r.read_bytes()?;
                 if first_output.is_none() {
@@ -196,10 +182,9 @@ fn parse_constant_node(buf: &[u8]) -> Result<Option<(String, Vec<f32>)>, String>
             }
             (4, 2) => is_constant = r.read_bytes()? == b"Constant",
             (5, 2) => attrs.push(r.read_bytes()?),
-            _ => r.skip_field(wire)?,
+            (_, wire) => r.skip_field(wire)?,
         }
     }
-
     if is_constant && let Some(out_name) = first_output {
         for ab in attrs {
             if let Some(vals) = parse_attr_value_tensor(ab)? {
@@ -214,9 +199,7 @@ fn parse_graph(buf: &[u8], map: &mut HashMap<String, Vec<f32>>) -> Result<(), St
     let mut r = Reader::new(buf);
     while !r.eof() {
         let tag = r.read_varint()?;
-        let field = tag >> 3;
-        let wire = tag & 7;
-        match (field, wire) {
+        match (tag >> 3, tag & 7) {
             (1, 2) => {
                 if let Some((out_name, vals)) = parse_constant_node(r.read_bytes()?)? {
                     map.insert(out_name, vals);
@@ -228,29 +211,25 @@ fn parse_graph(buf: &[u8], map: &mut HashMap<String, Vec<f32>>) -> Result<(), St
                     map.insert(name, vals);
                 }
             }
-            _ => r.skip_field(wire)?,
+            (_, wire) => r.skip_field(wire)?,
         }
     }
     Ok(())
 }
 
-/// Load all float32 initializers and `Constant` node tensor values from an ONNX file.
 pub fn load_onnx_f32_map(path: &Path) -> Result<HashMap<String, Vec<f32>>, String> {
     let bytes = fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
     let mut r = Reader::new(&bytes);
     let mut map = HashMap::new();
     let mut saw_graph = false;
-
     while !r.eof() {
         let tag = r.read_varint()?;
-        let field = tag >> 3;
-        let wire = tag & 7;
-        match (field, wire) {
+        match (tag >> 3, tag & 7) {
             (7, 2) => {
                 saw_graph = true;
                 parse_graph(r.read_bytes()?, &mut map)?;
             }
-            _ => r.skip_field(wire)?,
+            (_, wire) => r.skip_field(wire)?,
         }
     }
     if !saw_graph {

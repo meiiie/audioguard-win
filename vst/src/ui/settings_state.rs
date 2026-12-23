@@ -2,9 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-use crate::prefs::{AppPrefs, DictateEnginePref, DictateGesturePref, HotkeySlot, HotkeySpec};
+use crate::domain::{
+    AppPrefs, DictateEnginePref, DictateGesturePref, HotkeySlot, HotkeySpec, Lang,
+};
 
-use super::i18n::Lang;
+use super::i18n::deck_strings;
+use super::state::{AudioSource, BtnId, DeckEffect, DeckModel, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
@@ -62,9 +65,7 @@ impl SettingsModel {
             Some(i) if i + 1 < self.available_mics.len() => {
                 self.prefs.mic_device = self.available_mics[i + 1].clone();
             }
-            _ => {
-                self.prefs.mic_device.clear(); // Back to Windows Default
-            }
+            _ => self.prefs.mic_device.clear(),
         }
     }
 
@@ -100,15 +101,23 @@ impl SettingsModel {
     }
 }
 
-impl super::state::DeckModel {
+impl DeckModel {
     pub(super) fn apply_button(
         &mut self,
-        btn: super::state::BtnId,
+        btn: BtnId,
         show_hud: bool,
-        effects: &mut Vec<super::state::DeckEffect>,
+        effects: &mut Vec<DeckEffect>,
     ) {
-        use super::i18n::deck_strings;
-        use super::state::{BtnId, DeckEffect, View};
+        if self.apply_nav_and_setup_btn(btn, effects) {
+            return;
+        }
+        if self.apply_settings_btn(btn, show_hud, effects) {
+            return;
+        }
+        self.apply_audio_control_btn(btn, show_hud, effects);
+    }
+
+    fn apply_nav_and_setup_btn(&mut self, btn: BtnId, effects: &mut Vec<DeckEffect>) -> bool {
         match btn {
             BtnId::ToggleLang => {
                 self.lang = self.lang.toggle();
@@ -137,14 +146,55 @@ impl super::state::DeckModel {
                 self.view = View::Control;
                 self.focus_btn = None;
             }
-            BtnId::SettingsTabDictate => {
-                self.settings.capturing_hotkey = None;
-                self.settings.tab = SettingsTab::DictateHotkeys;
+            BtnId::DotWelcome | BtnId::SetupBack => {
+                self.view = View::Welcome;
                 self.focus_btn = None;
             }
-            BtnId::SettingsTabAudio => {
+            BtnId::WelcomeSkip | BtnId::SetupDone => {
+                self.view = View::Control;
+                self.focus_btn = None;
+                effects.push(DeckEffect::MarkWelcomeDone);
+            }
+            BtnId::SetupAutoAll => {
+                if self.action_busy.is_none() {
+                    self.action_busy = Some(BtnId::SetupAutoAll);
+                    self.toast_ok = true;
+                    self.toast_text = deck_strings(self.lang).setup_auto_busy.into();
+                    self.toast_ttl = 30.0;
+                    effects.push(DeckEffect::AutoSetupAll);
+                }
+            }
+            BtnId::SetupRowModels | BtnId::SetupRowDriver | BtnId::SetupRowPlugin => {
+                if self.action_busy.is_none() {
+                    self.action_busy = Some(btn);
+                    effects.push(match btn {
+                        BtnId::SetupRowModels => DeckEffect::VerifyOrInstallModels,
+                        BtnId::SetupRowDriver => DeckEffect::DriverAction,
+                        _ => DeckEffect::ConnectFilter,
+                    });
+                }
+            }
+            BtnId::HideTray => effects.push(DeckEffect::HideToTray),
+            BtnId::Quit => effects.push(DeckEffect::QuitApp),
+            _ => return false,
+        }
+        true
+    }
+
+    fn apply_settings_btn(
+        &mut self,
+        btn: BtnId,
+        show_hud: bool,
+        effects: &mut Vec<DeckEffect>,
+    ) -> bool {
+        match btn {
+            BtnId::SettingsTabDictate | BtnId::SettingsTabAudio => {
                 self.settings.capturing_hotkey = None;
-                self.settings.tab = SettingsTab::AudioModels;
+                self.settings.tab = if btn == BtnId::SettingsTabAudio {
+                    SettingsTab::AudioModels
+                } else {
+                    SettingsTab::DictateHotkeys
+                };
                 self.focus_btn = None;
             }
             BtnId::ToggleDictate => effects.push(DeckEffect::ToggleDictate),
@@ -216,47 +266,21 @@ impl super::state::DeckModel {
                 effects.push(DeckEffect::PersistPrefs);
                 effects.push(DeckEffect::SyncAutostart);
             }
-            BtnId::DotWelcome | BtnId::SetupBack => {
-                self.view = View::Welcome;
-                self.focus_btn = None;
-            }
-            BtnId::WelcomeSkip | BtnId::SetupDone => {
-                self.view = View::Control;
-                self.focus_btn = None;
-                effects.push(DeckEffect::MarkWelcomeDone);
-            }
-            BtnId::SetupAutoAll => {
-                if self.action_busy.is_none() {
-                    self.action_busy = Some(BtnId::SetupAutoAll);
-                    self.toast_ok = true;
-                    self.toast_text = deck_strings(self.lang).setup_auto_busy.into();
-                    self.toast_ttl = 30.0;
-                    effects.push(DeckEffect::AutoSetupAll);
-                }
-            }
-            BtnId::SetupRowModels => {
-                if self.action_busy.is_none() {
-                    self.action_busy = Some(BtnId::SetupRowModels);
-                    effects.push(DeckEffect::VerifyOrInstallModels);
-                }
-            }
-            BtnId::SetupRowDriver => {
-                if self.action_busy.is_none() {
-                    self.action_busy = Some(BtnId::SetupRowDriver);
-                    effects.push(DeckEffect::DriverAction);
-                }
-            }
-            BtnId::SetupRowPlugin => {
-                if self.action_busy.is_none() {
-                    self.action_busy = Some(BtnId::SetupRowPlugin);
-                    effects.push(DeckEffect::ConnectFilter);
-                }
-            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn apply_audio_control_btn(
+        &mut self,
+        btn: BtnId,
+        show_hud: bool,
+        effects: &mut Vec<DeckEffect>,
+    ) {
+        match btn {
             BtnId::MicAudition => effects.push(DeckEffect::ToggleMicAudition),
             BtnId::AuditionPlayRaw => effects.push(DeckEffect::ToggleAuditionPlayRaw),
             BtnId::AuditionPlayClean => effects.push(DeckEffect::ToggleAuditionPlayClean),
-            BtnId::HideTray => effects.push(DeckEffect::HideToTray),
-            BtnId::Quit => effects.push(DeckEffect::QuitApp),
             BtnId::ToggleFilter => {
                 self.control.enabled = !self.control.enabled;
                 self.commit_control(show_hud, effects);
@@ -265,45 +289,29 @@ impl super::state::DeckModel {
                 self.control.muted = !self.control.muted;
                 self.commit_control(true, effects);
             }
-            BtnId::ModeSpeech => {
-                self.control.mode = 0;
+            BtnId::ModeSpeech | BtnId::ModeUniv | BtnId::ModeSing | BtnId::ModeSingV7 => {
+                let mode = match btn {
+                    BtnId::ModeSpeech => 0,
+                    BtnId::ModeUniv => 1,
+                    BtnId::ModeSing => 2,
+                    _ => 3,
+                };
+                self.control.mode = mode;
                 self.control.enabled = true;
-                self.mode_pill.set_target(0.0);
+                self.mode_pill.set_target(mode as f32);
                 self.commit_control(show_hud, effects);
             }
-            BtnId::ModeUniv => {
-                self.control.mode = 1;
-                self.control.enabled = true;
-                self.mode_pill.set_target(1.0);
+            BtnId::AttMax | BtnId::AttNat | BtnId::AttLight => {
+                let (lim, idx) = match btn {
+                    BtnId::AttMax => (1.0, 0.0),
+                    BtnId::AttNat => ((20.0 - 6.0) / 94.0, 1.0),
+                    _ => ((12.0 - 6.0) / 94.0, 2.0),
+                };
+                self.control.att_lim = lim;
+                self.att_pill.set_target(idx);
                 self.commit_control(show_hud, effects);
             }
-            BtnId::ModeSing => {
-                self.control.mode = 2;
-                self.control.enabled = true;
-                self.mode_pill.set_target(2.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::ModeSingV7 => {
-                self.control.mode = 3;
-                self.control.enabled = true;
-                self.mode_pill.set_target(3.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::AttMax => {
-                self.control.att_lim = 1.0;
-                self.att_pill.set_target(0.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::AttNat => {
-                self.control.att_lim = (20.0 - 6.0) / 94.0;
-                self.att_pill.set_target(1.0);
-                self.commit_control(show_hud, effects);
-            }
-            BtnId::AttLight => {
-                self.control.att_lim = (12.0 - 6.0) / 94.0;
-                self.att_pill.set_target(2.0);
-                self.commit_control(show_hud, effects);
-            }
+            _ => {}
         }
     }
 }
@@ -338,7 +346,7 @@ pub fn short_mic_name(raw: &str) -> String {
 
 #[allow(clippy::too_many_arguments)]
 pub fn format_live_telemetry_sub(
-    audio_source: super::state::AudioSource,
+    audio_source: AudioSource,
     mic_name: &str,
     in_db: f32,
     out_db: f32,
@@ -349,7 +357,7 @@ pub fn format_live_telemetry_sub(
 ) -> String {
     let vi = lang == Lang::Vi;
     match audio_source {
-        super::state::AudioSource::VstLive => {
+        AudioSource::VstLive => {
             if in_db > -68.0 {
                 if vi {
                     format!("VST trực tiếp · Vào {:.0} → Ra {:.0} dB", in_db, out_db)
@@ -360,7 +368,7 @@ pub fn format_live_telemetry_sub(
                 str_t.sub_active_live.to_string()
             }
         }
-        super::state::AudioSource::LocalMic => {
+        AudioSource::LocalMic => {
             let name = if mic_name.is_empty() {
                 if vi {
                     "Micro mặc định"
@@ -381,6 +389,6 @@ pub fn format_live_telemetry_sub(
                 format!("{name} · {:.0} dBFS", in_db)
             }
         }
-        super::state::AudioSource::Idle => str_t.sub_active_wait.to_string(),
+        AudioSource::Idle => str_t.sub_active_wait.to_string(),
     }
 }

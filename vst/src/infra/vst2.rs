@@ -1,18 +1,19 @@
 //! Clean-room 64-bit VST 2.4 C-ABI (`AEffect`, `VSTPluginMain`, `main`) compatible with
 //! Equalizer APO, OBS Studio, Reaper, and standard Windows x64 VST2 hosts.
 
-use crate::engine::{NUM_PARAMS, VstProcessor};
 use std::ffi::{CStr, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
+use crate::dsp::{NUM_PARAMS, VstProcessor};
+use crate::infra::ipc_store::{VstIpcWatcher, build_default_vst_processor};
+
 pub const K_EFFECT_MAGIC: i32 = 0x5673_7450; // 'VstP'
-pub const UNIQUE_ID: i32 = 0x4147_444E; // 'AGDN' (AudioGuard Denoiser)
+pub const UNIQUE_ID: i32 = 0x4147_444E; // 'AGDN'
 pub const PLUGIN_VERSION: i32 = 1000;
 pub const EFF_FLAGS_CAN_REPLACING: i32 = 1 << 4;
 pub const K_PLUG_CATEG_EFFECT: isize = 1;
 
-// Standard VST 2.4 dispatcher opcodes
 pub const EFF_OPEN: i32 = 0;
 pub const EFF_CLOSE: i32 = 1;
 pub const EFF_SET_PROGRAM: i32 = 2;
@@ -52,7 +53,6 @@ pub type AudioMasterCallback = Option<
         opt: f32,
     ) -> isize,
 >;
-
 pub type DispatcherProc = unsafe extern "C" fn(
     effect: *mut AEffect,
     opcode: i32,
@@ -61,14 +61,12 @@ pub type DispatcherProc = unsafe extern "C" fn(
     ptr: *mut c_void,
     opt: f32,
 ) -> isize;
-
 pub type ProcessProc = unsafe extern "C" fn(
     effect: *mut AEffect,
     inputs: *const *const f32,
     outputs: *mut *mut f32,
     sample_frames: i32,
 );
-
 pub type ProcessDoubleProc = Option<
     unsafe extern "C" fn(
         effect: *mut AEffect,
@@ -77,7 +75,6 @@ pub type ProcessDoubleProc = Option<
         sample_frames: i32,
     ),
 >;
-
 pub type SetParameterProc = unsafe extern "C" fn(effect: *mut AEffect, index: i32, value: f32);
 pub type GetParameterProc = unsafe extern "C" fn(effect: *mut AEffect, index: i32) -> f32;
 
@@ -108,7 +105,6 @@ pub struct AEffect {
     pub future: [u8; 56],
 }
 
-// Compile-time x86_64 C-ABI layout guards matching Steinberg VST 2.4 `aeffect.h`
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(std::mem::size_of::<AEffect>() == 192);
@@ -124,6 +120,11 @@ const _: () = {
     assert!(std::mem::offset_of!(AEffect, process_replacing) == 120);
 };
 
+struct VstSession {
+    proc: VstProcessor,
+    watcher: VstIpcWatcher,
+}
+
 unsafe fn write_cstr(dst: *mut c_void, text: &str, max_bytes: usize) {
     if dst.is_null() || max_bytes == 0 {
         return;
@@ -137,7 +138,7 @@ unsafe fn write_cstr(dst: *mut c_void, text: &str, max_bytes: usize) {
     }
 }
 
-unsafe fn processor_mut<'a>(effect: *mut AEffect) -> Option<&'a mut VstProcessor> {
+unsafe fn session_mut<'a>(effect: *mut AEffect) -> Option<&'a mut VstSession> {
     if effect.is_null() {
         return None;
     }
@@ -145,7 +146,138 @@ unsafe fn processor_mut<'a>(effect: *mut AEffect) -> Option<&'a mut VstProcessor
     if obj.is_null() {
         return None;
     }
-    Some(unsafe { &mut *(obj as *mut VstProcessor) })
+    Some(unsafe { &mut *(obj as *mut VstSession) })
+}
+
+unsafe fn dispatch_meta_opcode(
+    session: &mut VstSession,
+    opcode: i32,
+    index: i32,
+    ptr_arg: *mut c_void,
+) -> Option<isize> {
+    let res = match opcode {
+        EFF_GET_PROGRAM_NAME => {
+            unsafe {
+                write_cstr(
+                    ptr_arg,
+                    VstProcessor::program_name(session.proc.program()),
+                    24,
+                )
+            };
+            1
+        }
+        EFF_GET_PROGRAM_NAME_INDEXED => {
+            if (0..4).contains(&index) {
+                unsafe { write_cstr(ptr_arg, VstProcessor::program_name(index as usize), 24) };
+                1
+            } else {
+                0
+            }
+        }
+        EFF_GET_PARAM_LABEL => {
+            if index >= 0 {
+                unsafe { write_cstr(ptr_arg, VstProcessor::param_label(index as usize), 8) };
+            }
+            1
+        }
+        EFF_GET_PARAM_DISPLAY => {
+            if index >= 0 {
+                let s = session.proc.param_display(index as usize);
+                unsafe { write_cstr(ptr_arg, &s, 8) };
+            }
+            1
+        }
+        EFF_GET_PARAM_NAME => {
+            if index >= 0 {
+                unsafe { write_cstr(ptr_arg, VstProcessor::param_name(index as usize), 8) };
+            }
+            1
+        }
+        EFF_GET_PLUG_CATEGORY => K_PLUG_CATEG_EFFECT,
+        EFF_GET_EFFECT_NAME => {
+            unsafe { write_cstr(ptr_arg, "AudioGuard-Win", 32) };
+            1
+        }
+        EFF_GET_VENDOR_STRING => {
+            unsafe { write_cstr(ptr_arg, "The Wiii Lab", 64) };
+            1
+        }
+        EFF_GET_PRODUCT_STRING => {
+            unsafe { write_cstr(ptr_arg, "AudioGuard-Win Denoiser", 64) };
+            1
+        }
+        EFF_GET_VENDOR_VERSION => PLUGIN_VERSION as isize,
+        EFF_CAN_DO => dispatch_can_do(ptr_arg),
+        _ => return None,
+    };
+    Some(res)
+}
+
+fn dispatch_can_do(ptr_arg: *mut c_void) -> isize {
+    if ptr_arg.is_null() {
+        return 0;
+    }
+    let query = unsafe { CStr::from_ptr(ptr_arg as *const c_char) }.to_bytes();
+    if query == b"bypass" || query == b"receiveVstTimeInfo" {
+        1
+    } else {
+        0
+    }
+}
+
+unsafe fn dispatch_opcode(
+    effect: *mut AEffect,
+    session: &mut VstSession,
+    opcode: i32,
+    index: i32,
+    value: isize,
+    ptr_arg: *mut c_void,
+    opt: f32,
+) -> isize {
+    if let Some(meta) = unsafe { dispatch_meta_opcode(session, opcode, index, ptr_arg) } {
+        return meta;
+    }
+    match opcode {
+        EFF_OPEN => {
+            let bridge = session.proc.bridge();
+            session.watcher.start(bridge);
+            1
+        }
+        EFF_SET_PROGRAM => {
+            if value >= 0 {
+                session.proc.set_program(value as usize);
+            }
+            1
+        }
+        EFF_GET_PROGRAM => session.proc.program() as isize,
+        EFF_SET_SAMPLE_RATE => {
+            session.proc.set_sample_rate(opt);
+            unsafe { (*effect).initial_delay = session.proc.initial_delay_samples() };
+            1
+        }
+        EFF_SET_BLOCK_SIZE => {
+            if value > 0 {
+                session.proc.set_block_size(value as usize);
+                unsafe { (*effect).initial_delay = session.proc.initial_delay_samples() };
+            }
+            1
+        }
+        EFF_MAINS_CHANGED => {
+            if value == 0 {
+                session.proc.reset_streams();
+            } else {
+                unsafe { (*effect).initial_delay = session.proc.initial_delay_samples() };
+            }
+            1
+        }
+        EFF_CAN_BE_AUTOMATED => isize::from((0..NUM_PARAMS as i32).contains(&index)),
+        EFF_GET_TAIL_SIZE => session.proc.initial_delay_samples() as isize,
+        EFF_GET_VST_VERSION => 2400,
+        EFF_START_PROCESS | EFF_STOP_PROCESS => 1,
+        EFF_SET_PROCESS_PRECISION => isize::from(value == 0),
+        EFF_SET_PROGRAM_NAME | EFF_EDIT_GET_RECT | EFF_EDIT_OPEN | EFF_EDIT_CLOSE => 0,
+        _ => 0,
+    }
 }
 
 unsafe extern "C" fn dispatcher_fn(
@@ -156,15 +288,15 @@ unsafe extern "C" fn dispatcher_fn(
     ptr_arg: *mut c_void,
     opt: f32,
 ) -> isize {
-    let res = catch_unwind(AssertUnwindSafe(|| {
+    catch_unwind(AssertUnwindSafe(|| {
         if opcode == EFF_CLOSE {
             if !effect.is_null() {
                 unsafe {
                     let obj = (*effect).object;
                     if !obj.is_null() {
                         (*effect).object = ptr::null_mut();
-                        let mut bx = Box::from_raw(obj as *mut VstProcessor);
-                        bx.stop_ipc_watcher();
+                        let mut bx = Box::from_raw(obj as *mut VstSession);
+                        bx.watcher.stop();
                         drop(bx);
                     }
                     drop(Box::from_raw(effect));
@@ -172,117 +304,20 @@ unsafe extern "C" fn dispatcher_fn(
             }
             return 1;
         }
-        let Some(proc) = (unsafe { processor_mut(effect) }) else {
+        let Some(session) = (unsafe { session_mut(effect) }) else {
             return 0;
         };
-        match opcode {
-            EFF_OPEN => {
-                proc.start_ipc_watcher();
-                1
-            }
-            EFF_SET_PROGRAM => {
-                if value >= 0 {
-                    proc.set_program(value as usize);
-                }
-                1
-            }
-            EFF_GET_PROGRAM => proc.program() as isize,
-            EFF_SET_PROGRAM_NAME => 0,
-            EFF_GET_PROGRAM_NAME => {
-                unsafe { write_cstr(ptr_arg, VstProcessor::program_name(proc.program()), 24) };
-                1
-            }
-            EFF_GET_PROGRAM_NAME_INDEXED => {
-                if (0..4).contains(&index) {
-                    unsafe { write_cstr(ptr_arg, VstProcessor::program_name(index as usize), 24) };
-                    1
-                } else {
-                    0
-                }
-            }
-            EFF_GET_PARAM_LABEL => {
-                if index >= 0 {
-                    unsafe { write_cstr(ptr_arg, VstProcessor::param_label(index as usize), 8) };
-                }
-                1
-            }
-            EFF_GET_PARAM_DISPLAY => {
-                if index >= 0 {
-                    let s = proc.param_display(index as usize);
-                    unsafe { write_cstr(ptr_arg, &s, 8) };
-                }
-                1
-            }
-            EFF_GET_PARAM_NAME => {
-                if index >= 0 {
-                    unsafe { write_cstr(ptr_arg, VstProcessor::param_name(index as usize), 8) };
-                }
-                1
-            }
-            EFF_SET_SAMPLE_RATE => {
-                proc.set_sample_rate(opt);
-                unsafe { (*effect).initial_delay = proc.initial_delay_samples() };
-                1
-            }
-            EFF_SET_BLOCK_SIZE => {
-                if value > 0 {
-                    proc.set_block_size(value as usize);
-                    unsafe { (*effect).initial_delay = proc.initial_delay_samples() };
-                }
-                1
-            }
-            EFF_MAINS_CHANGED => {
-                if value == 0 {
-                    proc.reset_streams();
-                } else {
-                    unsafe { (*effect).initial_delay = proc.initial_delay_samples() };
-                }
-                1
-            }
-            EFF_EDIT_GET_RECT | EFF_EDIT_OPEN | EFF_EDIT_CLOSE => 0,
-            EFF_CAN_BE_AUTOMATED => i32::from((0..NUM_PARAMS as i32).contains(&index)) as isize,
-            EFF_GET_PLUG_CATEGORY => K_PLUG_CATEG_EFFECT,
-            EFF_GET_EFFECT_NAME => {
-                unsafe { write_cstr(ptr_arg, "AudioGuard-Win", 32) };
-                1
-            }
-            EFF_GET_VENDOR_STRING => {
-                unsafe { write_cstr(ptr_arg, "The Wiii Lab", 64) };
-                1
-            }
-            EFF_GET_PRODUCT_STRING => {
-                unsafe { write_cstr(ptr_arg, "AudioGuard-Win Denoiser", 64) };
-                1
-            }
-            EFF_GET_VENDOR_VERSION => PLUGIN_VERSION as isize,
-            EFF_CAN_DO => {
-                if ptr_arg.is_null() {
-                    return 0;
-                }
-                let req = unsafe { CStr::from_ptr(ptr_arg as *const c_char) }
-                    .to_str()
-                    .unwrap_or("");
-                match req {
-                    "bypass" => 1,
-                    _ => 0,
-                }
-            }
-            EFF_GET_TAIL_SIZE => 480,
-            EFF_GET_VST_VERSION => 2400,
-            EFF_START_PROCESS | EFF_STOP_PROCESS => 1,
-            EFF_SET_PROCESS_PRECISION => isize::from(value == 0),
-            _ => 0,
-        }
-    }));
-    res.unwrap_or(0)
+        unsafe { dispatch_opcode(effect, session, opcode, index, value, ptr_arg, opt) }
+    }))
+    .unwrap_or(0)
 }
 
 unsafe extern "C" fn set_parameter_fn(effect: *mut AEffect, index: i32, value: f32) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if index >= 0
-            && let Some(proc) = (unsafe { processor_mut(effect) })
+            && let Some(s) = unsafe { session_mut(effect) }
         {
-            proc.set_param(index as usize, value);
+            s.proc.set_param(index as usize, value);
         }
     }));
 }
@@ -290,12 +325,11 @@ unsafe extern "C" fn set_parameter_fn(effect: *mut AEffect, index: i32, value: f
 unsafe extern "C" fn get_parameter_fn(effect: *mut AEffect, index: i32) -> f32 {
     catch_unwind(AssertUnwindSafe(|| {
         if index >= 0
-            && let Some(proc) = (unsafe { processor_mut(effect) })
+            && let Some(s) = unsafe { session_mut(effect) }
         {
-            proc.get_param(index as usize)
-        } else {
-            0.0
+            return s.proc.get_param(index as usize);
         }
+        0.0
     }))
     .unwrap_or(0.0)
 }
@@ -311,10 +345,9 @@ unsafe fn run_process(
         if sample_frames <= 0 || inputs.is_null() || outputs.is_null() {
             return;
         }
-        let Some(proc) = (unsafe { processor_mut(effect) }) else {
+        let Some(s) = (unsafe { session_mut(effect) }) else {
             return;
         };
-        let n = sample_frames as usize;
         let in0 = unsafe { *inputs };
         let out0 = unsafe { *outputs };
         if in0.is_null() || out0.is_null() {
@@ -322,7 +355,10 @@ unsafe fn run_process(
         }
         let in1 = unsafe { *inputs.add(1) };
         let out1 = unsafe { *outputs.add(1) };
-        unsafe { proc.process_raw_ptrs(in0, in1, out0, out1, n, accumulate) };
+        unsafe {
+            s.proc
+                .process_raw_ptrs(in0, in1, out0, out1, sample_frames as usize, accumulate)
+        };
     }));
 }
 
@@ -345,8 +381,12 @@ unsafe extern "C" fn process_accum_fn(
 }
 
 fn create_effect() -> *mut AEffect {
-    let proc = Box::new(VstProcessor::new());
+    let proc = build_default_vst_processor();
     let delay = proc.initial_delay_samples();
+    let session = Box::new(VstSession {
+        proc,
+        watcher: VstIpcWatcher::default(),
+    });
     let eff = Box::new(AEffect {
         magic: K_EFFECT_MAGIC,
         dispatcher: dispatcher_fn,
@@ -364,7 +404,7 @@ fn create_effect() -> *mut AEffect {
         real_qualities: 0,
         off_qualities: 0,
         io_ratio: 1.0,
-        object: Box::into_raw(proc) as *mut c_void,
+        object: Box::into_raw(session) as *mut c_void,
         user: ptr::null_mut(),
         unique_id: UNIQUE_ID,
         version: PLUGIN_VERSION,
@@ -408,7 +448,9 @@ mod tests {
                     0.0,
                 );
                 assert_eq!(ok, 1, "preset {idx} must succeed");
-                let name = CStr::from_ptr(buf.as_ptr() as *const i8).to_str().unwrap();
+                let name = CStr::from_ptr(buf.as_ptr() as *const i8)
+                    .to_str()
+                    .unwrap_or("");
                 assert_eq!(name, expected);
             }
             let mut oob = [0u8; 32];

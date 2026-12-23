@@ -1,31 +1,31 @@
-pub mod cough_guard;
-pub mod deck_bridge;
-pub mod dfn3_ll;
-pub mod dictate_mgr;
-pub mod engine;
-pub mod ipc;
-pub mod live_mic;
-pub mod model_paths;
-pub mod onnx_pb;
-pub mod prefs;
-pub mod setup_actions;
-pub mod setup_core;
-pub mod setup_crypto;
+//! AudioGuard-Win 64-bit VST2 plugin & desktop audio instrument.
+//!
+//! Organized as a strict 5-layer DDD Modular Monolith:
+//! - `domain`: pure value objects, state machines, CRC32 wire codecs (`#![forbid(unsafe_code)]`, 0 I/O)
+//! - `dsp`: real-time zero-allocation audio processing kernel (0 Win32/UI/IPC I/O)
+//! - `app`: application use cases, live microphone audition, and setup orchestration
+//! - `infra`: Win32, Registry, Filesystem IPC, WinMM, and VST2 C-ABI adapters
+//! - `ui`: pure deterministic vector & pixel renderer (`#![forbid(unsafe_code)]`, 0 I/O)
+
+pub mod app;
+pub mod domain;
+pub mod dsp;
+pub mod infra;
 pub mod ui;
-pub mod vst2;
-pub mod win_audio_io;
-pub mod win_platform;
 
 #[cfg(test)]
 mod tests {
-    use super::dfn3_ll::{Dfn3Engine, ShieldMode};
-    use super::engine::{
-        PARAM_ATTEN_LIM, PARAM_ENABLED, PARAM_MIX, PARAM_MODE, VstProcessor, discover_models_dir,
-    };
-    use audio_core::{Frame, HOP};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    fn test_ll_dir() -> Option<std::path::PathBuf> {
+    use audio_core::{Frame, HOP};
+
+    use crate::domain::{LiveControlState, ShieldMode};
+    use crate::dsp::{
+        Dfn3Engine, PARAM_ATTEN_LIM, PARAM_ENABLED, PARAM_MIX, PARAM_MODE, VstProcessor,
+    };
+    use crate::infra::model_paths::discover_models_dir;
+
+    fn test_ll_dir() -> Option<PathBuf> {
         let local = Path::new("../assets/ll");
         if local.join("enc.onnx").is_file() {
             return Some(local.to_path_buf());
@@ -140,7 +140,6 @@ mod tests {
 
     #[test]
     fn ipc_roundtrip_preserves_v7_cough_guard_bypass_and_h4_slot() {
-        use super::ipc::LiveControlState;
         let st = LiveControlState {
             seq: 42,
             enabled: true,
@@ -168,8 +167,6 @@ mod tests {
         proc.set_param(PARAM_ATTEN_LIM, 1.0);
         proc.set_audition_bypass(true);
         proc.set_block_size(HOP);
-        // Feed pseudo-random broadband noise: active DFN3 would suppress >25 dB,
-        // whereas audition_bypass must pass it through unchanged after 20 ms ramp!
         let mut rng: u32 = 0x55AA_1234;
         let mut in_e = 0.0f64;
         let mut out_e = 0.0f64;

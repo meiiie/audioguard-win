@@ -1,23 +1,24 @@
 //! Pure `#![forbid(unsafe_code)]` Control surface & Layered Corner HUD compositor.
 
-use super::brand::{NekoPose, draw_neko_mark, natural_blink_envelope};
+#![forbid(unsafe_code)]
+
+use crate::domain::Lang;
+
 use super::color::{Palette, Rgb};
+use super::control_stage::{paint_acoustic_bay, paint_control_nav_links};
 use super::controls::{paint_feature_bar, paint_segmented_row};
-use super::deck_onboarding::{
-    paint_audition_bar, paint_setup, paint_utility_header, paint_welcome,
-};
-use super::i18n::deck_strings;
-use super::settings_state::{DictateUiState, format_live_telemetry_sub, short_mic_name};
+use super::deck_onboarding::{paint_setup, paint_utility_header, paint_welcome};
+use super::i18n::{DeckStrings, deck_strings};
+use super::settings_state::DictateUiState;
 use super::settings_view::paint_settings;
-use super::state::{AudioSource, AuditionUi, BtnId, DeckModel, View, att_index};
+use super::state::{BtnId, DeckModel, View, att_index};
 use super::surface::{RectI, Surface};
 use super::svg::{self, Icon};
-use super::wave::{WaveVisualMode, draw_siri_ribbon};
 
 pub use super::hud_view::{HUD_H, HUD_W, paint_hud};
 
 pub const BASE_W: i32 = 420;
-pub const BASE_H: i32 = 604;
+pub const BASE_H: i32 = 628;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextStyle {
@@ -28,6 +29,7 @@ pub enum TextStyle {
     Control,
     Micro,
     MicroBold,
+    Mono,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,327 +110,203 @@ fn paint_control(
     dpi: u32,
     pal: &Palette,
 ) {
-    let w = surf.w;
-    let h = surf.h;
-    let s = dpi as f32 / 96.0;
+    let (w, h) = (surf.w, surf.h);
     let sc = |v: i32| scale_px(v, dpi);
     let pad = sc(24);
     let str_t = deck_strings(m.lang);
+    let vi = m.lang == Lang::Vi;
+    let dic_on = m.settings.dictate_state == DictateUiState::Running;
 
     paint_utility_header(m, surf, txt, hits, w, dpi, pal);
+    paint_control_nav_links(m, surf, txt, hits, pad, dpi, pal, str_t);
+    paint_acoustic_bay(m, surf, txt, hits, pad, w, dpi, pal, str_t);
+    paint_action_triad(m, surf, txt, hits, pad, w, dpi, pal, str_t, dic_on);
 
-    let setup_w = if !m.sys.all_ready() { sc(126) } else { sc(92) };
-    let setup_r = RectI::new(pad, sc(14), pad + setup_w, sc(42));
-    hits.push(HitTarget {
-        id: BtnId::OpenSetup,
-        rect: setup_r,
-    });
-    if !m.sys.all_ready() {
-        let hov = m.hover_btn == Some(BtnId::OpenSetup);
-        surf.round_rect(
-            setup_r,
-            10.0 * s,
-            Some((pal.warn_fill, if hov { 1.0 } else { 0.88 })),
-            Some((pal.warn_accent, 1.0 * s, 0.45)),
-        );
-        txt.draw_text(
-            str_t.finish_setup_badge,
-            setup_r,
-            TextStyle::MicroBold,
-            pal.warn_ink,
-            TextAlign::Center,
-            false,
-        );
-    } else {
-        let hov = m.hover_btn == Some(BtnId::OpenSetup);
-        if hov {
-            surf.round_rect(setup_r, 8.0 * s, Some((pal.bg_hover, 0.85)), None);
-        }
-        svg::draw_icon(
-            surf,
-            Icon::Sliders,
-            setup_r.left as f32 + 11.0 * s,
-            (setup_r.top + setup_r.bottom) as f32 * 0.5,
-            13.0 * s,
-            1.65 * s,
-            if hov { pal.ink_primary } else { pal.ink_muted },
-            0.9,
-        );
-        txt.draw_text(
-            str_t.setup_link,
-            RectI::new(
-                setup_r.left + sc(22),
-                setup_r.top,
-                setup_r.right,
-                setup_r.bottom,
-            ),
-            TextStyle::Micro,
-            if hov { pal.ink_primary } else { pal.ink_muted },
-            TextAlign::Left,
-            false,
-        );
-    }
-    if m.focus_btn == Some(BtnId::OpenSetup) {
-        draw_focus_ring(surf, setup_r, 8.0 * s, s, pal);
-    }
-
-    // Settings gear link right next to Setup
-    let set_r = RectI::new(
-        setup_r.right + sc(6),
-        sc(14),
-        setup_r.right + sc(94),
-        sc(42),
+    paint_segmented_row(
+        m,
+        surf,
+        txt,
+        hits,
+        sc(328),
+        pad,
+        w,
+        dpi,
+        pal,
+        str_t.sec_mode,
+        m.mode_pill.value,
+        m.control.mode.min(3) as usize,
+        &[
+            (BtnId::ModeSpeech, str_t.mode_voice),
+            (BtnId::ModeUniv, str_t.mode_balanced),
+            (BtnId::ModeSing, str_t.mode_singing),
+            (BtnId::ModeSingV7, str_t.mode_singing_v7),
+        ],
     );
-    hits.push(HitTarget {
-        id: BtnId::OpenSettings,
-        rect: set_r,
-    });
-    let hov_set = m.hover_btn == Some(BtnId::OpenSettings);
-    if hov_set {
-        surf.round_rect(set_r, 8.0 * s, Some((pal.bg_hover, 0.85)), None);
+    paint_segmented_row(
+        m,
+        surf,
+        txt,
+        hits,
+        sc(418),
+        pad,
+        w,
+        dpi,
+        pal,
+        str_t.sec_cut,
+        m.att_pill.value,
+        att_index(m.control.att_db()),
+        &[
+            (BtnId::AttMax, str_t.cut_max),
+            (BtnId::AttNat, str_t.cut_natural),
+            (BtnId::AttLight, str_t.cut_light),
+        ],
+    );
+    paint_feature_bar(m, surf, txt, hits, sc(510), pad, w, dpi, pal, vi, dic_on);
+    paint_control_footer(m, surf, txt, hits, pad, w, h, dpi, pal, str_t);
+}
+
+fn triad_tile_colors(
+    is_primary: bool,
+    is_danger: bool,
+    hov: bool,
+    pal: &Palette,
+) -> (Rgb, Rgb, Option<(Rgb, f32)>) {
+    if is_danger {
+        (
+            if hov {
+                pal.danger_hover
+            } else {
+                pal.danger_fill
+            },
+            pal.ink_on_accent,
+            None,
+        )
+    } else if is_primary {
+        (
+            if hov {
+                pal.accent_hover
+            } else {
+                pal.accent_fill
+            },
+            pal.ink_on_accent,
+            None,
+        )
+    } else {
+        (
+            if hov { pal.bg_hover } else { pal.bg_surface },
+            if hov {
+                pal.ink_primary
+            } else {
+                pal.ink_secondary
+            },
+            Some((
+                if hov {
+                    pal.border_strong
+                } else {
+                    pal.border_subtle
+                },
+                0.9,
+            )),
+        )
     }
-    if m.focus_btn == Some(BtnId::OpenSettings) {
-        draw_focus_ring(surf, set_r, 8.0 * s, s, pal);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_triad_tile(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    id: BtnId,
+    base_r: RectI,
+    icon: Icon,
+    label: &str,
+    is_primary: bool,
+    is_danger: bool,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale_px(v, dpi);
+    let dy = if m.pressed_btn == Some(id) {
+        (m.press_spring.value * 1.5 * s).round() as i32
+    } else {
+        0
+    };
+    let rr = RectI::new(
+        base_r.left,
+        base_r.top + dy,
+        base_r.right,
+        base_r.bottom + dy,
+    );
+    hits.push(HitTarget { id, rect: rr });
+    let hov = m.hover_btn == Some(id);
+    let (bg, fg, border) = triad_tile_colors(is_primary, is_danger, hov, pal);
+    let elev = if is_primary || is_danger {
+        10.0 * s
+    } else {
+        5.0 * s
+    };
+    surf.elevated_pill(rr, 14.0 * s, bg, border, pal, elev, s);
+    if hov && m.pointer_in_window {
+        let spot_col = if is_primary || is_danger {
+            Rgb(255, 255, 255)
+        } else {
+            pal.wave_cobalt
+        };
+        surf.pointer_spotlight(
+            rr,
+            14.0 * s,
+            m.pointer_x.value * s,
+            m.pointer_y.value * s,
+            64.0 * s,
+            spot_col,
+            if is_primary || is_danger { 0.16 } else { 0.10 },
+        );
+    }
+    if m.focus_btn == Some(id) {
+        draw_focus_ring(surf, rr, 14.0 * s, s, pal);
     }
     svg::draw_icon(
         surf,
-        Icon::Settings,
-        set_r.left as f32 + 12.0 * s,
-        (set_r.top + set_r.bottom) as f32 * 0.5,
-        13.5 * s,
-        1.65 * s,
-        if hov_set {
-            pal.ink_primary
-        } else {
-            pal.ink_muted
-        },
-        0.9,
+        icon,
+        (rr.left + rr.right) as f32 * 0.5,
+        rr.top as f32 + 23.0 * s,
+        18.5 * s,
+        1.85 * s,
+        fg,
+        0.96,
     );
     txt.draw_text(
-        str_t.settings_link,
-        RectI::new(set_r.left + sc(24), set_r.top, set_r.right, set_r.bottom),
-        TextStyle::Micro,
-        if hov_set {
-            pal.ink_primary
-        } else {
-            pal.ink_muted
-        },
-        TextAlign::Left,
-        false,
-    );
-
-    // Elevated Studio Acoustic Bay housing SiriWave-9 Volumetric Ribbon
-    let stage_r = RectI::new(pad, sc(54), w - pad, sc(212));
-    surf.elevated_pill(
-        stage_r,
-        18.0 * s,
-        pal.bg_surface,
-        Some((pal.border_subtle, 0.85)),
-        pal,
-        8.0 * s,
-        s,
-    );
-
-    let wave_mode = match m.audition {
-        AuditionUi::Recording { .. } => WaveVisualMode::ActiveBalanced,
-        AuditionUi::PlayingRaw { .. } => WaveVisualMode::Paused,
-        AuditionUi::PlayingClean { .. } => WaveVisualMode::ActiveVoice,
-        AuditionUi::Idle | AuditionUi::Ready { .. } => {
-            if m.control.muted {
-                WaveVisualMode::Muted
-            } else if !m.control.enabled {
-                WaveVisualMode::Paused
-            } else {
-                match m.control.mode {
-                    0 => WaveVisualMode::ActiveVoice,
-                    1 => WaveVisualMode::ActiveBalanced,
-                    _ => WaveVisualMode::ActiveSinging,
-                }
-            }
-        }
-    };
-    draw_siri_ribbon(
-        surf,
+        label,
         RectI::new(
-            stage_r.left + sc(14),
-            stage_r.top + sc(16),
-            stage_r.right - sc(14),
-            stage_r.bottom - sc(46),
+            rr.left + sc(4),
+            rr.top + sc(39),
+            rr.right - sc(4),
+            rr.bottom - sc(6),
         ),
-        &m.wave,
-        m.has_real_bands.then_some(&m.live_bands),
-        wave_mode,
-        pal,
-    );
-
-    // Signature The Wiii Lab Charcoal Atelier micro-Neko medallion (AAA contrast on BOTH Dark & Light!)
-    let aud_busy = matches!(
-        m.audition,
-        AuditionUi::Recording { .. }
-            | AuditionUi::PlayingRaw { .. }
-            | AuditionUi::PlayingClean { .. }
-    );
-    let neko_pose = if !aud_busy && (m.control.muted || !m.control.enabled) {
-        NekoPose::Nap
-    } else {
-        NekoPose::Peek
-    };
-    let neko_cx = stage_r.left as f32 + 25.0 * s;
-    let neko_cy = stage_r.top as f32 + 24.0 * s;
-    let neko_ring = match m.audition {
-        AuditionUi::Recording { .. } => pal.danger_accent,
-        AuditionUi::PlayingRaw { .. } => pal.warn_accent,
-        AuditionUi::PlayingClean { .. } => pal.ok_accent,
-        AuditionUi::Idle | AuditionUi::Ready { .. } => {
-            if m.control.muted {
-                pal.danger_accent
-            } else if !m.control.enabled {
-                pal.warn_accent
-            } else {
-                pal.wave_cobalt
-            }
-        }
-    };
-    surf.fill_circle(neko_cx, neko_cy, 14.5 * s, neko_ring, 0.55);
-    surf.fill_circle(neko_cx, neko_cy, 13.2 * s, Rgb(36, 36, 36), 0.98);
-    draw_neko_mark(
-        surf,
-        neko_cx,
-        neko_cy,
-        22.0 * s,
-        true,
-        neko_pose,
-        natural_blink_envelope(m.orb_phase),
-        0.98,
-    );
-
-    paint_audition_bar(m, surf, txt, hits, stage_r, dpi, pal);
-
-    let vi = m.lang == super::i18n::Lang::Vi;
-    let (status_title, status_col, status_sub_owned): (&str, Rgb, String) = match m.audition {
-        AuditionUi::Recording { elapsed_s, max_s } => {
-            let sub = if vi {
-                format!(
-                    "Nói thoải mái · {:.1}s / {:.0}s · Nhấn 'Xong' khi thu xong",
-                    elapsed_s, max_s
-                )
-            } else {
-                format!(
-                    "Speak freely · {:.1}s / {:.0}s · Click 'Done' when finished",
-                    elapsed_s, max_s
-                )
-            };
-            (str_t.audition_rec_title, pal.danger_ink, sub)
-        }
-        AuditionUi::Ready { duration_s, cut_db } => {
-            if !m.has_engine {
-                (
-                    str_t.audition_no_model_title,
-                    pal.warn_ink,
-                    str_t.audition_no_model_sub.to_string(),
-                )
-            } else {
-                let sub = if vi {
-                    format!(
-                        "Đã thu {:.1}s · Giảm {:.1} dB · Bấm 'Gốc' hoặc 'Đã lọc' ở trên",
-                        duration_s, cut_db
-                    )
-                } else {
-                    format!(
-                        "Recorded {:.1}s · Cut {:.1} dB · Click 'Raw' or 'Filtered' above",
-                        duration_s, cut_db
-                    )
-                };
-                (str_t.audition_ready_title, pal.ink_primary, sub)
-            }
-        }
-        AuditionUi::PlayingRaw { .. } => (
-            str_t.audition_raw_title,
-            pal.warn_ink,
-            str_t.audition_raw_sub.to_string(),
-        ),
-        AuditionUi::PlayingClean { cut_db, .. } => {
-            let sub = if !m.has_engine {
-                str_t.audition_no_model_sub.to_string()
-            } else if vi {
-                format!(
-                    "Đã lọc giảm {:.1} dB so với bản gốc (đổi chế độ để so sánh)",
-                    cut_db
-                )
-            } else {
-                format!(
-                    "Reduced {:.1} dB vs raw (switch mode & replay to compare)",
-                    cut_db
-                )
-            };
-            (str_t.audition_clean_title, pal.ok_ink, sub)
-        }
-        AuditionUi::Idle => {
-            if !m.has_engine && !m.control.muted {
-                (
-                    str_t.audition_no_model_title,
-                    pal.warn_ink,
-                    str_t.audition_no_model_sub.to_string(),
-                )
-            } else if m.control.muted {
-                (
-                    str_t.status_muted,
-                    pal.danger_ink,
-                    str_t.sub_muted.to_string(),
-                )
-            } else if !m.control.enabled {
-                let sub = if m.audio_source == AudioSource::LocalMic && !m.mic_name.is_empty() {
-                    format!("{} · {:.0} dBFS", short_mic_name(&m.mic_name), m.in_db)
-                } else {
-                    str_t.sub_paused.to_string()
-                };
-                (str_t.status_paused, pal.warn_ink, sub)
-            } else {
-                let sub = format_live_telemetry_sub(
-                    m.audio_source,
-                    &m.mic_name,
-                    m.in_db,
-                    m.out_db,
-                    m.reduction_db,
-                    m.proc_ms,
-                    m.lang,
-                    str_t,
-                );
-                (str_t.status_active, pal.ink_primary, sub)
-            }
-        }
-    };
-    txt.draw_text(
-        status_title,
-        RectI::new(
-            stage_r.left + sc(16),
-            stage_r.bottom - sc(46),
-            stage_r.right - sc(16),
-            stage_r.bottom - sc(22),
-        ),
-        TextStyle::TitleMd,
-        status_col,
+        TextStyle::MicroBold,
+        fg,
         TextAlign::Center,
         false,
     );
-    txt.draw_text(
-        &status_sub_owned,
-        RectI::new(
-            stage_r.left + sc(14),
-            stage_r.bottom - sc(24),
-            stage_r.right - sc(14),
-            stage_r.bottom - sc(4),
-        ),
-        TextStyle::Micro,
-        pal.ink_muted,
-        TextAlign::Center,
-        false,
-    );
+}
 
-    // Primary Action Triad on ONE horizontal baseline
-    let act_top = sc(224);
-    let act_h = sc(64);
-    let gap = sc(10);
+#[allow(clippy::too_many_arguments)]
+fn paint_action_triad(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    pad: i32,
+    w: i32,
+    dpi: u32,
+    pal: &Palette,
+    str_t: DeckStrings,
+    dic_on: bool,
+) {
+    let sc = |v: i32| scale_px(v, dpi);
+    let (act_top, act_h, gap) = (sc(248), sc(64), sc(10));
     let btn_w = (w - pad * 2 - gap * 2) / 3;
     let r_filt = RectI::new(pad, act_top, pad + btn_w, act_top + act_h);
     let r_mute = RectI::new(
@@ -438,8 +316,6 @@ fn paint_control(
         act_top + act_h,
     );
     let r_dict = RectI::new(r_mute.right + gap, act_top, w - pad, act_top + act_h);
-    let dic_on = m.settings.dictate_state == DictateUiState::Running;
-
     let triad = [
         (
             BtnId::ToggleFilter,
@@ -482,158 +358,28 @@ fn paint_control(
             false,
         ),
     ];
-
     for (id, base_r, icon, label, is_primary, is_danger) in triad {
-        let dy = if m.pressed_btn == Some(id) {
-            (m.press_spring.value * 1.5 * s).round() as i32
-        } else {
-            0
-        };
-        let rr = RectI::new(
-            base_r.left,
-            base_r.top + dy,
-            base_r.right,
-            base_r.bottom + dy,
-        );
-        hits.push(HitTarget { id, rect: rr });
-        let hov = m.hover_btn == Some(id);
-        let (bg, fg, border) = if is_danger {
-            (
-                if hov {
-                    pal.danger_hover
-                } else {
-                    pal.danger_fill
-                },
-                pal.ink_on_accent,
-                None,
-            )
-        } else if is_primary {
-            (
-                if hov {
-                    pal.accent_hover
-                } else {
-                    pal.accent_fill
-                },
-                pal.ink_on_accent,
-                None,
-            )
-        } else {
-            (
-                if hov { pal.bg_hover } else { pal.bg_surface },
-                if hov {
-                    pal.ink_primary
-                } else {
-                    pal.ink_secondary
-                },
-                Some((
-                    if hov {
-                        pal.border_strong
-                    } else {
-                        pal.border_subtle
-                    },
-                    0.9,
-                )),
-            )
-        };
-        surf.elevated_pill(
-            rr,
-            14.0 * s,
-            bg,
-            border,
-            pal,
-            if is_primary || is_danger {
-                10.0 * s
-            } else {
-                5.0 * s
-            },
-            s,
-        );
-        if hov && m.pointer_in_window {
-            surf.pointer_spotlight(
-                rr,
-                14.0 * s,
-                m.pointer_x.value * s,
-                m.pointer_y.value * s,
-                64.0 * s,
-                if is_primary || is_danger {
-                    Rgb(255, 255, 255)
-                } else {
-                    pal.wave_cobalt
-                },
-                if is_primary || is_danger { 0.16 } else { 0.10 },
-            );
-        }
-        if m.focus_btn == Some(id) {
-            draw_focus_ring(surf, rr, 14.0 * s, s, pal);
-        }
-        svg::draw_icon(
-            surf,
-            icon,
-            (rr.left + rr.right) as f32 * 0.5,
-            rr.top as f32 + 23.0 * s,
-            18.5 * s,
-            1.85 * s,
-            fg,
-            0.96,
-        );
-        txt.draw_text(
-            label,
-            RectI::new(
-                rr.left + sc(4),
-                rr.top + sc(39),
-                rr.right - sc(4),
-                rr.bottom - sc(6),
-            ),
-            TextStyle::MicroBold,
-            fg,
-            TextAlign::Center,
-            false,
+        paint_triad_tile(
+            m, surf, txt, hits, id, base_r, icon, label, is_primary, is_danger, dpi, pal,
         );
     }
+}
 
-    paint_segmented_row(
-        m,
-        surf,
-        txt,
-        hits,
-        sc(304),
-        pad,
-        w,
-        dpi,
-        pal,
-        str_t.sec_mode,
-        m.mode_pill.value,
-        m.control.mode.min(3) as usize,
-        &[
-            (BtnId::ModeSpeech, str_t.mode_voice),
-            (BtnId::ModeUniv, str_t.mode_balanced),
-            (BtnId::ModeSing, str_t.mode_singing),
-            (BtnId::ModeSingV7, str_t.mode_singing_v7),
-        ],
-    );
-
-    paint_segmented_row(
-        m,
-        surf,
-        txt,
-        hits,
-        sc(394),
-        pad,
-        w,
-        dpi,
-        pal,
-        str_t.sec_cut,
-        m.att_pill.value,
-        att_index(m.control.att_db()),
-        &[
-            (BtnId::AttMax, str_t.cut_max),
-            (BtnId::AttNat, str_t.cut_natural),
-            (BtnId::AttLight, str_t.cut_light),
-        ],
-    );
-
-    paint_feature_bar(m, surf, txt, hits, pad, w, dpi, pal, vi, dic_on);
-
+#[allow(clippy::too_many_arguments)]
+fn paint_control_footer(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    pad: i32,
+    w: i32,
+    h: i32,
+    dpi: u32,
+    pal: &Palette,
+    str_t: DeckStrings,
+) {
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale_px(v, dpi);
     let foot_y = h - sc(42);
     let hint = if !m.toast_text.is_empty() {
         m.toast_text.as_str()
@@ -686,7 +432,6 @@ fn paint_control(
     if m.focus_btn == Some(BtnId::Quit) {
         draw_focus_ring(surf, quit_r, 7.0 * s, s, pal);
     }
-
     txt.draw_text(
         hint,
         RectI::new(pad, foot_y, hide_r.left - sc(6), foot_y + sc(30)),
