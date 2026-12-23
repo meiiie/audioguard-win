@@ -9,7 +9,9 @@
       Compressed="yes">
 
     <SummaryInformation Description="AudioGuard Real-Time CPU Microphone Denoiser (VST2 + Desktop Control)" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of AudioGuard is already installed." />
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of AudioGuard is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="AudioGuardIcon" SourceFile="$(var.IconPath)" />
@@ -25,6 +27,8 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="AppMenuFolder" Name="AudioGuard" />
     </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
 
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
       <Component Id="MainDeckExe" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1001">
@@ -50,8 +54,8 @@
       </Component>
     </ComponentGroup>
 
-    <ComponentGroup Id="Shortcuts" Directory="AppMenuFolder">
-      <Component Id="StartMenuShortcut" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1005">
+    <ComponentGroup Id="Shortcuts">
+      <Component Id="StartMenuShortcut" Directory="AppMenuFolder" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1005">
         <Shortcut
             Id="AudioGuardMenuShortcut"
             Name="AudioGuard"
@@ -62,7 +66,36 @@
         <RemoveFolder Id="CleanAppMenuFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\TheWiiiLab\AudioGuard" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1006">
+        <Shortcut
+            Id="AudioGuardDesktopShortcut"
+            Name="AudioGuard"
+            Description="AudioGuard Real-Time Microphone Denoiser"
+            Target="[INSTALLFOLDER]audioguard_deck.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="AudioGuardIcon" />
+        <RegistryValue Root="HKCU" Key="Software\TheWiiiLab\AudioGuard" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
+
+    <!-- Interactive lifecycle handoff (skipped automatically on /qn silent or /a admin installs) -->
+    <CustomAction
+        Id="FinishMsiInstall"
+        FileRef="AudioGuardSetupExe"
+        ExeCommand="--msi-finish"
+        Execute="immediate"
+        Return="asyncNoWait" />
+    <CustomAction
+        Id="LaunchMsiMaintenance"
+        FileRef="AudioGuardSetupExe"
+        ExeCommand="--maintenance"
+        Execute="immediate"
+        Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="FinishMsiInstall" After="InstallFinalize" Condition="NOT Installed AND UILevel &gt; 2" />
+      <Custom Action="LaunchMsiMaintenance" After="InstallFinalize" Condition="Installed AND NOT REMOVE AND UILevel &gt; 2" />
+    </InstallExecuteSequence>
 
     <Feature Id="MainFeature" Title="AudioGuard" Level="1">
       <ComponentGroupRef Id="AppFiles" />

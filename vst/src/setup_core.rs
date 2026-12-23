@@ -15,7 +15,11 @@ use crate::setup_crypto::{
 };
 use crate::ui::color::ThemePref;
 use crate::ui::i18n::Lang;
-use crate::ui::state::{SetupPhase, SetupSnapshot};
+use crate::ui::state::{InstalledLifecycle, SetupPhase, SetupSnapshot};
+use crate::win_platform::{
+    WM_WAKE_WINDOW, is_window_class_open, probe_system_status, refresh_shell_icons,
+    signal_existing_window,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const APP_VERSION: &str = "0.1.0";
@@ -54,6 +58,7 @@ pub fn run_hidden_ps(script: &str) -> Result<String, String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewMode {
+    Maintenance,
     Installing,
     Done,
     Error,
@@ -63,6 +68,9 @@ pub enum PreviewMode {
 #[derive(Debug, Clone)]
 pub struct SetupArgs {
     pub uninstall: bool,
+    pub maintenance: bool,
+    pub force_install: bool,
+    pub msi_finish: bool,
     pub silent: bool,
     pub no_launch: bool,
     pub no_autostart: bool,
@@ -87,6 +95,9 @@ impl SetupArgs {
     pub fn parse() -> Self {
         let mut s = Self {
             uninstall: false,
+            maintenance: false,
+            force_install: false,
+            msi_finish: false,
             silent: false,
             no_launch: false,
             no_autostart: false,
@@ -110,6 +121,9 @@ impl SetupArgs {
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--uninstall" | "/uninstall" => s.uninstall = true,
+                "--maintenance" => s.maintenance = true,
+                "--repair" | "--force" | "--reinstall" => s.force_install = true,
+                "--msi-finish" => s.msi_finish = true,
                 "--silent" | "/S" | "/quiet" | "-q" => s.silent = true,
                 "--no-launch" => s.no_launch = true,
                 "--no-autostart" => s.no_autostart = true,
@@ -135,6 +149,7 @@ impl SetupArgs {
                 "--start-menu-dir" => s.start_menu_dir = it.next().map(PathBuf::from),
                 "--lang" => s.lang_override = it.next().and_then(|v| Lang::parse(&v)),
                 "--theme" => s.theme_override = it.next().and_then(|v| ThemePref::parse(&v)),
+                "--preview-maintenance" => s.preview_mode = Some(PreviewMode::Maintenance),
                 "--preview" => s.preview_mode = Some(PreviewMode::Installing),
                 "--preview-done" => s.preview_mode = Some(PreviewMode::Done),
                 "--preview-error" => s.preview_mode = Some(PreviewMode::Error),
@@ -163,6 +178,52 @@ impl SetupArgs {
         }
         crate::ipc::default_ipc_dir()
     }
+}
+
+/// Inspects real installed filesystem, model, filter, and running-process lifecycle state.
+pub fn detect_installed_lifecycle(app_dir: &Path) -> InstalledLifecycle {
+    let deck_exists = app_dir.join("audioguard_deck.exe").is_file();
+    let version = fs::read_to_string(app_dir.join("version.txt"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| deck_exists.then(|| APP_VERSION.to_string()));
+    let sys = probe_system_status(app_dir);
+    InstalledLifecycle {
+        is_installed: deck_exists,
+        version,
+        models_ready: sys.models_ready,
+        eq_apo_connected: sys.eq_apo_connected,
+        obs_connected: sys.obs_connected,
+        deck_running: is_window_class_open("AudioGuardMicDeckWindow"),
+    }
+}
+
+/// Reliably wakes an existing AudioGuard window (even hidden in tray) or spawns a fresh one.
+pub fn launch_or_wake_deck(app_dir: &Path, welcome_if_new: bool) -> bool {
+    if signal_existing_window("AudioGuardMicDeckWindow", WM_WAKE_WINDOW) {
+        return true;
+    }
+    let deck_exe = app_dir.join("audioguard_deck.exe");
+    if !deck_exe.is_file() {
+        return false;
+    }
+    let mut cmd = Command::new(&deck_exe);
+    cmd.current_dir(app_dir);
+    if welcome_if_new {
+        cmd.arg("--welcome");
+    }
+    if cmd.spawn().is_err() {
+        return false;
+    }
+    for _ in 0..30 {
+        if is_window_class_open("AudioGuardMicDeckWindow") {
+            let _ = signal_existing_window("AudioGuardMicDeckWindow", WM_WAKE_WINDOW);
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    true
 }
 
 fn append_log(path: &Path, line: &str) {
@@ -337,13 +398,25 @@ fn build_post_install_ps(
 pub fn run_pipeline(args: &SetupArgs, state: Arc<Mutex<SetupSnapshot>>) -> Result<(), String> {
     if let Some(pm) = args.preview_mode {
         match pm {
+            PreviewMode::Maintenance => {
+                if let Ok(mut g) = state.lock() {
+                    *g = SetupSnapshot::maintenance(InstalledLifecycle {
+                        is_installed: true,
+                        version: Some(APP_VERSION.into()),
+                        models_ready: true,
+                        eq_apo_connected: false,
+                        obs_connected: false,
+                        deck_running: true,
+                    });
+                }
+            }
             PreviewMode::Installing => set_phase(&state, SetupPhase::VerifyingModel, Some(64)),
             PreviewMode::Done => set_phase(&state, SetupPhase::Ready, Some(100)),
             PreviewMode::Error => {
                 if let Ok(mut g) = state.lock() {
                     g.phase = SetupPhase::Failed;
                     g.custom_subtitle = None;
-                    g.has_log = false;
+                    g.has_log = true;
                 }
             }
             PreviewMode::Uninstall => set_phase(&state, SetupPhase::Removing, Some(58)),
@@ -370,7 +443,10 @@ fn execute_install(args: &SetupArgs, state: &Arc<Mutex<SetupSnapshot>>) -> Resul
     let tmp_zip = app_dir.join(format!("AudioGuard-VST-{APP_VERSION}-win-x64.zip"));
     let mut delete_tmp = false;
 
-    let src_dir = if let Some(ref lz) = args.local_zip {
+    let src_dir = if args.msi_finish && app_dir.join("install_vst.ps1").is_file() {
+        set_phase(state, SetupPhase::Installing, Some(44));
+        app_dir.clone()
+    } else if let Some(ref lz) = args.local_zip {
         if !lz.is_file() {
             return Err(format!("Local package not found: {}", lz.display()));
         }
@@ -401,7 +477,13 @@ fn execute_install(args: &SetupArgs, state: &Arc<Mutex<SetupSnapshot>>) -> Resul
         return Err("Installer bundle is missing install_vst.ps1.".into());
     }
 
-    set_phase(state, SetupPhase::VerifyingModel, Some(68));
+    let models_exist =
+        probe_system_status(&app_dir).models_ready || src_dir.join("ll").join("enc.onnx").is_file();
+    if models_exist {
+        set_phase(state, SetupPhase::VerifyingModel, Some(68));
+    } else {
+        set_phase(state, SetupPhase::DownloadingModels, Some(68));
+    }
     let mut ps_flags = vec![
         format!("-SourceDir '{}'", ps_sq(&src_dir.to_string_lossy())),
         format!("-EqApoDir '{}'", ps_sq(&args.eq_apo_dir.to_string_lossy())),
@@ -498,15 +580,17 @@ fn execute_install(args: &SetupArgs, state: &Arc<Mutex<SetupSnapshot>>) -> Resul
         append_log(&log_path, &format!("post-install warning: {err}"));
     }
 
+    let _ = fs::write(app_dir.join("version.txt"), format!("{APP_VERSION}\n"));
     let _ = fs::remove_dir_all(&stage_dir);
+    refresh_shell_icons();
     append_log(&log_path, "=== AudioGuardSetup install complete ===");
-    set_phase(state, SetupPhase::Ready, Some(100));
+    if let Ok(mut g) = state.lock() {
+        g.lifecycle = detect_installed_lifecycle(&app_dir);
+        g.advance(SetupPhase::Ready, Some(100), None);
+    }
 
-    if !args.no_launch && deck_exe.is_file() {
-        let _ = Command::new(&deck_exe)
-            .arg("--welcome")
-            .current_dir(&app_dir)
-            .spawn();
+    if !args.no_launch {
+        let _ = launch_or_wake_deck(&app_dir, true);
     }
     Ok(())
 }

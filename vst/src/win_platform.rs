@@ -26,9 +26,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, HICON, ICONINFO, IDC_ARROW, IDC_HAND, LoadCursorW,
-    SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SetCursor, ShowWindow, SystemParametersInfoW,
-    ULW_ALPHA, UpdateLayeredWindow,
+    CreateIconIndirect, FindWindowW, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_ARROW,
+    IDC_HAND, LoadCursorW, PostMessageW, SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow,
 };
 
 use crate::ui::brand::{NekoPose, draw_neko_mark};
@@ -56,8 +57,70 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHChangeNotify(
+        w_event_id: i32,
+        u_flags: u32,
+        dw_item1: *const std::ffi::c_void,
+        dw_item2: *const std::ffi::c_void,
+    );
+}
+
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
 const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+pub const WM_WAKE_WINDOW: u32 = 0x8003; // WM_APP + 3
+
+/// Notifies Windows Explorer to refresh cached executable/shortcut icons immediately.
+pub fn refresh_shell_icons() {
+    unsafe { SHChangeNotify(0x0800_0000, 0, ptr::null(), ptr::null()) };
+}
+
+/// Reliably restores and brings a window (even one hidden to tray or behind Explorer) to front.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn wake_window_to_front(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        ShowWindow(hwnd, SW_SHOW);
+        ShowWindow(hwnd, SW_RESTORE);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        SetForegroundWindow(hwnd);
+    }
+}
+
+pub fn is_window_class_open(cls: &str) -> bool {
+    let w = wide(cls);
+    unsafe { !FindWindowW(w.as_ptr(), ptr::null()).is_null() }
+}
+
+pub fn signal_existing_window(cls: &str, msg: u32) -> bool {
+    let w = wide(cls);
+    let hwnd = unsafe { FindWindowW(w.as_ptr(), ptr::null()) };
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe { PostMessageW(hwnd, msg, 0, 0) };
+    true
+}
 
 pub fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()

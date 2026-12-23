@@ -27,10 +27,10 @@ Features:
 
 Choose whichever Windows x64 installer fits your workflow — all three download or verify the pinned MIT DeepFilterNet3-LL weights by SHA-256 and require no Rust compiler or VB-CABLE:
 
-1. **Zero-checkbox 1-click GUI installer — `AudioGuardSetup.exe`** (`~2.28 MB`, recommended):
-   Download `AudioGuardSetup.exe` from [GitHub Releases](https://github.com/meiiie/audioguard-win/releases/latest) and double-click it. It extracts its embedded SHA-256-verified `AGBUNDLE` payload, registers **AudioGuard** in Windows **Settings → Apps → Installed Apps** (with built-in `--uninstall` GUI), adds Start Menu + Desktop shortcuts and User `PATH`, wires Equalizer APO `Stage: capture` automatically if installed, and launches straight into the guided Welcome window. Supports `--silent` and `--uninstall`.
+1. **Zero-checkbox 1-click GUI installer & Maintenance Hub — `AudioGuardSetup.exe`** (`~2.31 MB`, recommended):
+   Download `AudioGuardSetup.exe` from [GitHub Releases](https://github.com/meiiie/audioguard-win/releases/latest) and double-click it. On a fresh PC it extracts its embedded SHA-256-verified `AGBUNDLE` payload, downloads/verifies the ONNX models with live progress, registers **AudioGuard** in Windows **Settings → Apps → Installed Apps**, adds Start Menu + Desktop shortcuts and User `PATH`, wires Equalizer APO `Stage: capture` automatically if installed, and launches `AudioGuard` (plus keeps explicit **Open / Close** controls). Re-running `AudioGuardSetup.exe` on an already-installed PC automatically opens the **Maintenance Hub** (**Open AudioGuard** / **Repair & Update** / **Uninstall**) with single-instance wake-up (`WM_WAKE_WINDOW`). Supports `--silent`, `--repair`, `--maintenance`, and `--uninstall`.
 2. **Official Windows Installer MSI — `AudioGuard-0.1.0-win-x64.msi`** (`~1.42 MB`, WiX v5):
-   Per-user Windows Installer package (zero Admin UAC required) with `MajorUpgrade` and clean MSI uninstall (`msiexec /i AudioGuard-0.1.0-win-x64.msi /qn`).
+   Per-user Windows Installer package (zero Admin UAC required) with `MajorUpgrade AllowSameVersionUpgrades="yes"`, Desktop + Start Menu shortcuts, interactive post-install handoff (`--msi-finish` / `--maintenance`), and 100% silent enterprise deployment (`msiexec /i AudioGuard-0.1.0-win-x64.msi /qn`).
 3. **1-line PowerShell quick install** (downloads verified release ZIP + `SHA256SUMS.txt` from GitHub Releases):
 
 ```powershell

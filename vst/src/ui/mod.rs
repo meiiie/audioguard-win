@@ -14,6 +14,7 @@ pub mod hud_view;
 pub mod i18n;
 pub mod physics;
 pub mod setup_state;
+pub mod setup_view;
 pub mod state;
 pub mod surface;
 pub mod svg;

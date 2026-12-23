@@ -14,10 +14,10 @@ use audioguard_vst::ui::i18n::{Lang, deck_strings};
 use audioguard_vst::ui::state::{BtnId, DeckEffect, DeckEvent, DeckModel, View};
 use audioguard_vst::ui::surface::Surface;
 use audioguard_vst::win_platform::{
-    FontCache, GdiTextSink, RetainedDib, WM_MOUSELEAVE, apply_dwm_window_chrome,
+    FontCache, GdiTextSink, RetainedDib, WM_MOUSELEAVE, WM_WAKE_WINDOW, apply_dwm_window_chrome,
     create_status_icon, default_app_dir, detect_os_lang, detect_os_light_theme, load_prefs,
     probe_system_status, query_reduced_motion, run_deck_cli_cmd, save_prefs, set_pointer_cursor,
-    track_mouse_leave, update_layered_hud, wide,
+    signal_existing_window, track_mouse_leave, update_layered_hud, wake_window_to_front, wide,
 };
 
 use std::cell::RefCell;
@@ -42,16 +42,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, HICON,
-    HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, IsWindowVisible, LoadCursorW, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, HICON, HTCLIENT,
+    ICON_BIG, ICON_SMALL, IDC_ARROW, IsWindowVisible, LoadCursorW, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETWORKAREA,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow,
+    SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -518,6 +518,13 @@ unsafe extern "system" fn deck_wnd_proc(
             });
             0
         }
+        WM_WAKE_WINDOW => {
+            wake_window_to_front(hwnd);
+            unsafe {
+                windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, ptr::null(), 0);
+            }
+            0
+        }
         WM_CLOSE => {
             unsafe { ShowWindow(hwnd, SW_HIDE) };
             0
@@ -613,12 +620,7 @@ fn main() {
             if windows_sys::Win32::Foundation::GetLastError()
                 == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS
             {
-                let cls = wide(DECK_CLASS);
-                let ex = FindWindowW(cls.as_ptr(), ptr::null());
-                if !ex.is_null() {
-                    ShowWindow(ex, SW_RESTORE);
-                    SetForegroundWindow(ex);
-                }
+                let _ = signal_existing_window(DECK_CLASS, WM_WAKE_WINDOW);
                 return;
             }
         }

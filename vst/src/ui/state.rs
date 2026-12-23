@@ -11,7 +11,7 @@ use super::i18n::Lang;
 use super::physics::{
     EnvelopeFollower, RipplePool, SPRING_POINTER, SPRING_SMOOTH, SPRING_SNAPPY, Spring,
 };
-pub use super::setup_state::{SetupMotion, SetupPhase, SetupSnapshot};
+pub use super::setup_state::{InstalledLifecycle, SetupMotion, SetupPhase, SetupSnapshot};
 use super::wave::SiriWaveState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
