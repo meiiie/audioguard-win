@@ -394,6 +394,9 @@ fn paint_control_footer(
             Some(BtnId::ToggleMute) => str_t.hint_mute,
             Some(BtnId::ToggleDictate) => str_t.hint_dictate,
             Some(BtnId::QuickCoughGuard) => str_t.hint_cough_guard,
+            Some(BtnId::QuickStrictGate) => str_t.hint_strict_gate,
+            Some(BtnId::QuickVoiceLock | BtnId::EnrollVoice) => str_t.hint_voice_lock,
+            Some(BtnId::SetModelSlot) => str_t.hint_model_slot,
             Some(BtnId::HideTray) => str_t.hint_hide,
             Some(BtnId::ModeSpeech | BtnId::ModeUniv | BtnId::ModeSing | BtnId::ModeSingV7) => {
                 str_t.hint_mode

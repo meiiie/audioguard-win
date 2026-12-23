@@ -4,25 +4,44 @@
 
 pub const MODEL_SLOT_STOCK: u8 = 0;
 pub const MODEL_SLOT_H4_BETA: u8 = 1;
+pub const MODEL_SLOT_P47_C1: u8 = 2;
+pub const MODEL_SLOT_P47_B1: u8 = 3;
+pub const MODEL_SLOT_MAX: u8 = MODEL_SLOT_P47_B1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModelSlot {
     #[default]
     Stock = 0,
     H4Beta = 1,
+    P47C1 = 2,
+    P47B1 = 3,
 }
 
 impl ModelSlot {
     pub fn from_u8(v: u8) -> Self {
-        if v == MODEL_SLOT_H4_BETA {
-            Self::H4Beta
-        } else {
-            Self::Stock
+        match v {
+            MODEL_SLOT_H4_BETA => Self::H4Beta,
+            MODEL_SLOT_P47_C1 => Self::P47C1,
+            MODEL_SLOT_P47_B1 => Self::P47B1,
+            _ => Self::Stock,
         }
     }
 
     pub fn as_u8(self) -> u8 {
         self as u8
+    }
+
+    pub const fn is_p47(self) -> bool {
+        matches!(self, Self::P47C1 | Self::P47B1)
+    }
+
+    pub const fn short_tag(self) -> &'static str {
+        match self {
+            Self::Stock => "DFN3-LL",
+            Self::H4Beta => "H4 Beta",
+            Self::P47C1 => "P47_C1",
+            Self::P47B1 => "P47_B1",
+        }
     }
 }
 
@@ -95,6 +114,7 @@ pub struct MeterBallistics {
     fall_vel_db_s: f32,
     pub cough_led: f32,
     pub limit_led: f32,
+    pub voice_lock_led: f32,
 }
 
 impl Default for MeterBallistics {
@@ -106,6 +126,7 @@ impl Default for MeterBallistics {
             fall_vel_db_s: 0.0,
             cough_led: 0.0,
             limit_led: 0.0,
+            voice_lock_led: 0.0,
         }
     }
 }
@@ -165,6 +186,16 @@ impl MeterBallistics {
             1.0
         } else {
             (self.limit_led - dt * 2.6).max(0.0)
+        };
+    }
+
+    /// Step the CP-TSE Voice Lock rejection phosphor indicator.
+    pub fn step_voice_lock(&mut self, voice_lock_active: bool, dt: f32) {
+        let dt = dt.clamp(0.001, 0.1);
+        self.voice_lock_led = if voice_lock_active {
+            1.0
+        } else {
+            (self.voice_lock_led - dt * 2.2).max(0.0)
         };
     }
 

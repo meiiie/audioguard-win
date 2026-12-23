@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use audio_core::HOP;
+use audioguard_vst::domain::{VOICEPRINT_FEAT_DIM, VOICEPRINT_VERSION, VoiceprintBlob};
 use audioguard_vst::dsp::{PARAM_ENABLED, PARAM_MODE, PARAM_MUTE, VstProcessor};
 
 struct CountingAlloc;
@@ -69,5 +70,40 @@ fn hot_path_process_stereo_allocations() {
             n, 0,
             "Expected 0 heap allocations in hot path for mode={mode}, saw {n}"
         );
+    }
+
+    // Verify P47_C1 + Strict Non-Speech Gate + CP-TSE Voice Lock also perform 0 heap allocations.
+    let p47_c1 = Path::new("../runs/phase47/modal_out/s47c_c1_4701/stage1_P47_C1/onnx_ep24");
+    if p47_c1.join("priv_enc.onnx").is_file() {
+        let mut p47_proc = VstProcessor::with_p47_dirs(ll, p47_c1).expect("load P47_C1");
+        p47_proc.set_block_size(HOP);
+        p47_proc.set_cough_guard(true);
+        p47_proc.set_strict_gate(true);
+        p47_proc.set_voice_lock(true);
+        p47_proc.set_voiceprint(Some(VoiceprintBlob {
+            version: VOICEPRINT_VERSION,
+            feat_mean: std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 }),
+            feat_std: [0.3; VOICEPRINT_FEAT_DIM],
+            f0_log2_mean: 7.3,
+            f0_log2_std: 0.25,
+            tau_reject: 0.56,
+            tau_accept: 0.72,
+            voiced_hops: 100,
+        }));
+        for &mode in &[0.0f32, 0.35, 0.70] {
+            p47_proc.set_param(PARAM_MODE, mode);
+            p47_proc.process_stereo(&inp, Some(&inp), &mut out_l, Some(&mut out_r), false);
+            ALLOC_COUNT.store(0, Ordering::SeqCst);
+            COUNTING.store(true, Ordering::SeqCst);
+            for _ in 0..10 {
+                p47_proc.process_stereo(&inp, Some(&inp), &mut out_l, Some(&mut out_r), false);
+            }
+            COUNTING.store(false, Ordering::SeqCst);
+            let n = ALLOC_COUNT.load(Ordering::SeqCst);
+            assert_eq!(
+                n, 0,
+                "Expected 0 heap allocations in P47_C1 hot path for mode={mode}, saw {n}"
+            );
+        }
     }
 }

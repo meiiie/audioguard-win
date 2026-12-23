@@ -7,7 +7,18 @@ use super::ipc_store::{
     default_ipc_dir, is_telemetry_fresh, read_control, read_telemetry, write_control,
 };
 use super::win_window::wide;
-use crate::domain::LiveControlState;
+use crate::domain::{
+    LiveControlState, MODEL_SLOT_H4_BETA, MODEL_SLOT_P47_B1, MODEL_SLOT_P47_C1, MODEL_SLOT_STOCK,
+    ModelSlot,
+};
+
+fn parse_toggle_arg(arg: Option<&str>, current: bool) -> bool {
+    match arg.unwrap_or("toggle") {
+        "on" | "1" | "true" => true,
+        "off" | "0" | "false" => false,
+        _ => !current,
+    }
+}
 
 fn apply_cli_command(st: &mut LiveControlState, args: &[String]) -> Result<bool, String> {
     let cmd = args.first().map(String::as_str).unwrap_or("status");
@@ -29,17 +40,17 @@ fn apply_cli_command(st: &mut LiveControlState, args: &[String]) -> Result<bool,
             };
             st.enabled = true;
         }
-        "cough" => {
-            st.cough_guard = match arg1.unwrap_or("toggle") {
-                "on" | "1" | "true" => true,
-                "off" | "0" | "false" => false,
-                _ => !st.cough_guard,
-            };
+        "cough" => st.cough_guard = parse_toggle_arg(arg1, st.cough_guard),
+        "strict" => st.strict_gate = parse_toggle_arg(arg1, st.strict_gate),
+        "voicelock" | "voice-lock" | "tse" => {
+            st.voice_lock = parse_toggle_arg(arg1, st.voice_lock);
         }
         "model" => {
-            st.model_slot = match arg1.unwrap_or("stock") {
-                "1" | "h4" | "beta" => 1,
-                _ => 0,
+            st.model_slot = match arg1.unwrap_or("stock").to_ascii_lowercase().as_str() {
+                "1" | "h4" | "beta" => MODEL_SLOT_H4_BETA,
+                "2" | "p47c1" | "p47_c1" | "c1" => MODEL_SLOT_P47_C1,
+                "3" | "p47b1" | "p47_b1" | "b1" => MODEL_SLOT_P47_B1,
+                _ => MODEL_SLOT_STOCK,
             };
         }
         "att" => {
@@ -88,13 +99,17 @@ pub fn run_deck_cli_cmd(args: &[String], deck_class: &str, wm_sync: u32) -> i32 
     }
     let live = read_telemetry(&ipc_dir).is_some_and(is_telemetry_fresh);
     println!(
-        "seq={} enabled={} muted={} mode={} cough={} model={} mix={:.0}% att_db={:.0} vst_live={}",
+        "seq={} enabled={} muted={} mode={} cough={} strict={} voicelock={} model={}({}) vp_seq={} mix={:.0}% att_db={:.0} vst_live={}",
         st.seq,
         st.enabled,
         st.muted,
         st.mode_name(),
         st.cough_guard,
+        st.strict_gate,
+        st.voice_lock,
         st.model_slot,
+        ModelSlot::from_u8(st.model_slot).short_tag(),
+        st.vp_seq,
         st.mix * 100.0,
         st.att_db(),
         live

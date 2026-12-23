@@ -261,12 +261,27 @@ impl DeckModel {
                 self.settings.dictate_state = st;
                 return changed;
             }
-            DeckEvent::AvailableMicsUpdated { mics, has_h4 } => {
-                let changed =
-                    self.settings.available_mics != mics || self.settings.has_h4_models != has_h4;
+            DeckEvent::AvailableMicsUpdated {
+                mics,
+                has_h4,
+                has_p47_c1,
+                has_p47_b1,
+                has_voiceprint,
+            } => {
+                let changed = self.settings.available_mics != mics
+                    || self.settings.has_h4_models != has_h4
+                    || self.settings.has_p47_c1 != has_p47_c1
+                    || self.settings.has_p47_b1 != has_p47_b1
+                    || self.settings.has_voiceprint != has_voiceprint;
                 self.settings.available_mics = mics;
                 self.settings.has_h4_models = has_h4;
+                self.settings.has_p47_c1 = has_p47_c1;
+                self.settings.has_p47_b1 = has_p47_b1;
+                self.settings.has_voiceprint = has_voiceprint;
                 return changed;
+            }
+            DeckEvent::VoiceEnrollFinished { ok, voiced_hops } => {
+                self.handle_voice_enroll_finished(ok, voiced_hops, effects);
             }
             DeckEvent::ExternalControl(next) => {
                 if next.seq == self.control.seq {
@@ -377,7 +392,7 @@ impl DeckModel {
             0.0
         };
         let prev_gr = self.meter.level_db;
-        let prev_led = self.meter.cough_led + self.meter.limit_led;
+        let prev_led = self.meter.cough_led + self.meter.limit_led + self.meter.voice_lock_led;
         self.meter.step_gr(
             gr_target,
             fr.cough_active,
@@ -385,9 +400,9 @@ impl DeckModel {
             dt,
             fr.reduced_motion,
         );
-        if (self.meter.level_db - prev_gr).abs() > 0.05
-            || ((self.meter.cough_led + self.meter.limit_led) - prev_led).abs() > 0.02
-        {
+        self.meter.step_voice_lock(fr.voice_lock_active, dt);
+        let cur_led = self.meter.cough_led + self.meter.limit_led + self.meter.voice_lock_led;
+        if (self.meter.level_db - prev_gr).abs() > 0.05 || (cur_led - prev_led).abs() > 0.02 {
             redraw = true;
         }
 
@@ -405,6 +420,7 @@ impl DeckModel {
         let active_aud = matches!(
             fr.audition,
             AuditionUi::Recording { .. }
+                | AuditionUi::EnrollingVoice { .. }
                 | AuditionUi::PlayingRaw { .. }
                 | AuditionUi::PlayingClean { .. }
         );

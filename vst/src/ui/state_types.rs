@@ -49,6 +49,8 @@ pub enum BtnId {
     AttNat,
     AttLight,
     QuickCoughGuard,
+    QuickStrictGate,
+    QuickVoiceLock,
     Quit,
     SettingsBack,
     SettingsTabDictate,
@@ -64,6 +66,9 @@ pub enum BtnId {
     ResetHotkeys,
     SetMicDevice,
     SetCoughGuard,
+    SetStrictGate,
+    SetVoiceLock,
+    EnrollVoice,
     SetModelSlot,
     SetAutostart,
 }
@@ -106,7 +111,9 @@ pub const CONTROL_TAB_ORDER: &[BtnId] = &[
     BtnId::AttMax,
     BtnId::AttNat,
     BtnId::AttLight,
-    BtnId::QuickCoughGuard,
+    BtnId::QuickStrictGate,
+    BtnId::QuickVoiceLock,
+    BtnId::SetModelSlot,
     BtnId::HideTray,
     BtnId::Quit,
 ];
@@ -136,8 +143,11 @@ pub const SETTINGS_AUDIO_TAB_ORDER: &[BtnId] = &[
     BtnId::SettingsTabDictate,
     BtnId::SettingsTabAudio,
     BtnId::SetMicDevice,
-    BtnId::SetCoughGuard,
     BtnId::SetModelSlot,
+    BtnId::SetCoughGuard,
+    BtnId::SetStrictGate,
+    BtnId::SetVoiceLock,
+    BtnId::EnrollVoice,
     BtnId::SetAutostart,
     BtnId::OpenSetup,
 ];
@@ -155,6 +165,10 @@ pub enum AuditionUi {
     #[default]
     Idle,
     Recording {
+        elapsed_s: f32,
+        max_s: f32,
+    },
+    EnrollingVoice {
         elapsed_s: f32,
         max_s: f32,
     },
@@ -185,6 +199,7 @@ pub struct LiveFrame {
     pub proc_ms: f32,
     pub cough_active: bool,
     pub limiter_active: bool,
+    pub voice_lock_active: bool,
     pub bands: [f32; 37],
     pub has_real_bands: bool,
     pub has_engine: bool,
@@ -205,6 +220,7 @@ impl Default for LiveFrame {
             proc_ms: 0.0,
             cough_active: false,
             limiter_active: false,
+            voice_lock_active: false,
             bands: [0.0; 37],
             has_real_bands: false,
             has_engine: true,
@@ -237,6 +253,13 @@ pub enum DeckEvent {
     AvailableMicsUpdated {
         mics: Vec<String>,
         has_h4: bool,
+        has_p47_c1: bool,
+        has_p47_b1: bool,
+        has_voiceprint: bool,
+    },
+    VoiceEnrollFinished {
+        ok: bool,
+        voiced_hops: u32,
     },
     ExternalControl(LiveControlState),
     OsThemeChanged(bool),
@@ -273,5 +296,6 @@ pub enum DeckEffect {
     ToggleMicAudition,
     ToggleAuditionPlayRaw,
     ToggleAuditionPlayClean,
+    StartVoiceEnroll,
     QuitApp,
 }

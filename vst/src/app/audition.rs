@@ -1,7 +1,8 @@
-//! RAM-only up-to-15 s A/B microphone audition recorder, off-thread re-renderer, and speaker player.
+//! RAM-only up-to-15 s A/B microphone audition recorder, 5 s RAM voiceprint enrollment,
+//! off-thread re-renderer, and speaker player.
 //!
-//! Keeps audio strictly in RAM and wraps capture in `AuditionBypassGuard` so Equalizer APO
-//! never double-filters the raw reference recording.
+//! Keeps raw microphone audio strictly in RAM and wraps capture in `AuditionBypassGuard` so
+//! Equalizer APO never double-filters raw recordings or voiceprint enrollment samples.
 
 use std::path::Path;
 use std::ptr;
@@ -13,16 +14,19 @@ use std::time::{Duration, Instant};
 use audio_core::HOP;
 
 use super::live_mic::{AuditionState, CMD_NONE, CMD_STOP, LiveMicSnapshot};
-use crate::domain::{LiveControlState, ShieldMode};
-use crate::dsp::{Dfn3Engine, SPECTRUM_BANDS, compute_37_bands, rms_db};
+use crate::domain::{LiveControlState, ShieldMode, VoiceprintBlob};
+use crate::dsp::{
+    DenoiserBackend, HopOptions, SPECTRUM_BANDS, VoiceLock, compute_37_bands, rms_db,
+};
 use crate::infra::eqapo::resolve_wavein_device_id;
-use crate::infra::ipc_store::AuditionBypassGuard;
+use crate::infra::ipc_store::{AuditionBypassGuard, write_voiceprint};
 use crate::infra::win_audio_io::{
     HWaveOut, WHDR_DONE, WaveHdr, WaveInSession, default_wave_out_id, pcm_48k_mono, waveOutClose,
     waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite,
 };
 
 pub const AUDITION_MAX_HOPS: usize = 1_500; // 15.0 s @ 10 ms/hop (~1.44 MB RAM)
+pub const ENROLL_HOPS: usize = 500; // 5.0 s @ 10 ms/hop (strictly in RAM, zeroed after enroll)
 
 pub struct AuditionTake {
     pub raw_pcm: Vec<i16>,
@@ -30,7 +34,10 @@ pub struct AuditionTake {
     pub clean_mode: u32,
     pub clean_att_bits: u32,
     pub clean_cough: bool,
+    pub clean_strict: bool,
+    pub clean_voice_lock: bool,
     pub clean_slot: u8,
+    pub clean_vp_seq: u8,
     pub duration_s: f32,
     pub cut_db: f32,
 }
@@ -45,14 +52,17 @@ impl AuditionTake {
 
     pub fn refresh_clean_if_stale(
         &mut self,
-        engine: &mut Option<Box<Dfn3Engine>>,
+        engine: &mut Option<DenoiserBackend>,
         ctrl: LiveControlState,
         loaded_slot: u8,
     ) {
         if ctrl.mode == self.clean_mode
             && ctrl.att_lim.to_bits() == self.clean_att_bits
             && ctrl.cough_guard == self.clean_cough
+            && ctrl.strict_gate == self.clean_strict
+            && ctrl.voice_lock == self.clean_voice_lock
             && loaded_slot == self.clean_slot
+            && ctrl.vp_seq == self.clean_vp_seq
         {
             return;
         }
@@ -61,13 +71,16 @@ impl AuditionTake {
         self.clean_mode = ctrl.mode;
         self.clean_att_bits = ctrl.att_lim.to_bits();
         self.clean_cough = ctrl.cough_guard;
+        self.clean_strict = ctrl.strict_gate;
+        self.clean_voice_lock = ctrl.voice_lock;
         self.clean_slot = loaded_slot;
+        self.clean_vp_seq = ctrl.vp_seq;
         self.cut_db = cut_db;
     }
 }
 
 pub fn render_clean_take(
-    engine: &mut Option<Box<Dfn3Engine>>,
+    engine: &mut Option<DenoiserBackend>,
     raw_pcm: &[i16],
     ctrl: LiveControlState,
 ) -> (Vec<i16>, f32) {
@@ -81,16 +94,33 @@ pub fn render_clean_take(
     eng.reset();
     let mode = ShieldMode::from_param(ctrl.mode_param());
     let att_db = ctrl.att_db();
-    let cough_guard = ctrl.cough_guard;
     let warmup = n_hops.min(15);
     let mut fr = [0.0f32; HOP];
     for h in 0..warmup {
         for (dst, &s) in fr.iter_mut().zip(&raw_pcm[h * HOP..(h + 1) * HOP]) {
             *dst = f32::from(s) * (1.0 / 32768.0);
         }
-        let _ = eng.process_hop_ext(&fr, mode, 1.0, att_db, false);
+        let _ = eng.process_hop(
+            &fr,
+            HopOptions {
+                mode,
+                mix: 1.0,
+                att_lim_db: att_db,
+                cough_guard: false,
+                strict_gate: false,
+                voice_lock: false,
+            },
+        );
     }
 
+    let opts = HopOptions {
+        mode,
+        mix: 1.0,
+        att_lim_db: att_db,
+        cough_guard: ctrl.cough_guard,
+        strict_gate: ctrl.strict_gate,
+        voice_lock: ctrl.voice_lock,
+    };
     let mut clean = Vec::with_capacity(n_hops * HOP);
     let (mut in_e, mut out_e) = (0.0f64, 0.0f64);
     for h in 0..n_hops {
@@ -99,8 +129,8 @@ pub fn render_clean_take(
             *dst = v;
             in_e += f64::from(v) * f64::from(v);
         }
-        let out = eng.process_hop_ext(&fr, mode, 1.0, att_db, cough_guard);
-        for &y in &out {
+        let rep = eng.process_hop(&fr, opts);
+        for &y in &rep.frame {
             out_e += f64::from(y) * f64::from(y);
             clean.push((y.clamp(-1.0, 1.0) * 32767.0).round() as i16);
         }
@@ -119,7 +149,7 @@ pub fn record_audition_take(
     stop: &AtomicBool,
     audition_cmd: &AtomicU8,
     snap: &Mutex<LiveMicSnapshot>,
-    engine: &mut Option<Box<Dfn3Engine>>,
+    engine: &mut Option<DenoiserBackend>,
     loaded_slot: u8,
     smooth_bands: &mut [f32; SPECTRUM_BANDS],
 ) -> Option<AuditionTake> {
@@ -175,10 +205,77 @@ pub fn record_audition_take(
         clean_mode: rec_ctrl.mode,
         clean_att_bits: rec_ctrl.att_lim.to_bits(),
         clean_cough: rec_ctrl.cough_guard,
+        clean_strict: rec_ctrl.strict_gate,
+        clean_voice_lock: rec_ctrl.voice_lock,
         clean_slot: loaded_slot,
+        clean_vp_seq: rec_ctrl.vp_seq,
         duration_s: hops as f32 * 0.01,
         cut_db,
     })
+}
+
+/// Record 5.0 seconds strictly in RAM, extract speaker `VoiceprintBlob`, zero raw PCM in RAM,
+/// persist `voiceprint_vst.bin` (288 bytes, zero raw audio), and return the enrolled blob.
+#[allow(clippy::too_many_arguments)]
+pub fn record_and_enroll_voice(
+    ipc_dir: &Path,
+    want_mic: &str,
+    rec_ctrl: LiveControlState,
+    stop: &AtomicBool,
+    audition_cmd: &AtomicU8,
+    snap: &Mutex<LiveMicSnapshot>,
+    smooth_bands: &mut [f32; SPECTRUM_BANDS],
+) -> Option<VoiceprintBlob> {
+    let bypass_guard = AuditionBypassGuard::engage(ipc_dir, rec_ctrl);
+    thread::sleep(Duration::from_millis(55));
+    let mut cap = WaveInSession::open(resolve_wavein_device_id(want_mic))?;
+    let mut raw_f32 = Vec::with_capacity(ENROLL_HOPS * HOP);
+    let mut hops = 0usize;
+    let max_s = ENROLL_HOPS as f32 * 0.01;
+
+    while hops < ENROLL_HOPS && !stop.load(Ordering::Relaxed) {
+        let pending = audition_cmd.load(Ordering::Acquire);
+        if pending == CMD_STOP {
+            let _ = audition_cmd.swap(CMD_NONE, Ordering::AcqRel);
+            break;
+        }
+        if pending != CMD_NONE {
+            break;
+        }
+        if let Some(fr) = cap.poll_hop() {
+            raw_f32.extend_from_slice(&fr);
+            hops += 1;
+            let (in_pk, in_db) = rms_db(&fr);
+            smooth_spectrum_step(smooth_bands, &compute_37_bands(&fr), 0.65, 0.82);
+            if let Ok(mut g) = snap.lock() {
+                g.mic_active = true;
+                g.in_peak = in_pk;
+                g.out_peak = in_pk;
+                g.in_db = in_db;
+                g.out_db = in_db;
+                g.bands = *smooth_bands;
+                g.audition = AuditionState::EnrollingVoice {
+                    elapsed_s: hops as f32 * 0.01,
+                    max_s,
+                };
+            }
+        } else {
+            thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    drop(cap);
+    drop(bypass_guard);
+    let enrolled = if !stop.load(Ordering::Relaxed) {
+        VoiceLock::enroll_from_pcm_48k(&raw_f32)
+    } else {
+        None
+    };
+    raw_f32.fill(0.0);
+    if let Some(ref vp) = enrolled {
+        let _ = write_voiceprint(vp, ipc_dir);
+    }
+    enrolled
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -286,7 +383,7 @@ mod tests {
     #[test]
     fn render_clean_take_without_engine_returns_raw_and_zero_cut() {
         let raw = vec![1000i16; HOP * 4];
-        let mut none_eng: Option<Box<Dfn3Engine>> = None;
+        let mut none_eng: Option<DenoiserBackend> = None;
         let (out, cut) = render_clean_take(&mut none_eng, &raw, LiveControlState::default());
         assert_eq!(out.len(), raw.len());
         assert_eq!(cut, 0.0);

@@ -256,6 +256,29 @@ foreach ($candRoot in @((Join-Path $SourceDir '..'), $SourceDir, (Join-Path $bin
                 }
                 Write-Host "[OK] Installed optional H4 Beta weights -> $appH4" -ForegroundColor Green
             }
+            foreach ($p47Spec in @(
+                @{ Name = 'll_p47_c1'; Rel = 'runs\phase47\modal_out\s47c_c1_4701\stage1_P47_C1\onnx_ep24' },
+                @{ Name = 'll_p47_b1'; Rel = 'runs\phase47\modal_out\s47b_b1_4701\stage1_P47_B1\onnx_ep24' }
+            )) {
+                $p47Src = Join-Path $fullRoot $p47Spec.Rel
+                if ((Test-Path -LiteralPath (Join-Path $p47Src 'priv_enc.onnx')) -and
+                    (Test-Path -LiteralPath (Join-Path $p47Src 'p47_router.onnx')) -and
+                    (Test-Path -LiteralPath (Join-Path $p47Src 'p47_gate.onnx'))) {
+                    $appP47 = Join-Path $AppInstallDir $p47Spec.Name
+                    New-Item -ItemType Directory -Force -Path $appP47 | Out-Null
+                    foreach ($f in 'priv_enc.onnx', 'priv_erb_dec.onnx', 'priv_df_dec.onnx', 'p47_router.onnx', 'p47_gate.onnx', 'p47_meta.json') {
+                        $sf = Join-Path $p47Src $f
+                        if (Test-Path -LiteralPath $sf) {
+                            Copy-Item -LiteralPath $sf -Destination (Join-Path $appP47 $f) -Force
+                        }
+                    }
+                    $trainedRt = Join-Path $fullRoot 'runs\phase48\screen\exported_B3_s4701_ep6\p47_router.onnx'
+                    if (Test-Path -LiteralPath $trainedRt) {
+                        Copy-Item -LiteralPath $trainedRt -Destination (Join-Path $appP47 'p47_router.onnx') -Force
+                    }
+                    Write-Host "[OK] Installed optional $($p47Spec.Name) weights -> $appP47" -ForegroundColor Green
+                }
+            }
             break
         }
     } catch {}
@@ -316,6 +339,20 @@ if (-not $ObsOnly) {
             New-Item -ItemType Directory -Force -Path $eqH4 | Out-Null
             foreach ($m in 'enc.onnx', 'erb_dec.onnx', 'df_dec.onnx') {
                 Copy-Item -LiteralPath (Join-Path $appH4Dir $m) -Destination (Join-Path $eqH4 $m) -Force
+            }
+        }
+        foreach ($p47Name in 'll_p47_c1', 'll_p47_b1') {
+            $appP47Dir = Join-Path $AppInstallDir $p47Name
+            if ((Test-Path -LiteralPath (Join-Path $appP47Dir 'priv_enc.onnx')) -and
+                (Test-Path -LiteralPath (Join-Path $appP47Dir 'p47_router.onnx'))) {
+                $eqP47 = Join-Path $eqVstDir $p47Name
+                New-Item -ItemType Directory -Force -Path $eqP47 | Out-Null
+                foreach ($f in 'priv_enc.onnx', 'priv_erb_dec.onnx', 'priv_df_dec.onnx', 'p47_router.onnx', 'p47_gate.onnx', 'p47_meta.json') {
+                    $sf = Join-Path $appP47Dir $f
+                    if (Test-Path -LiteralPath $sf) {
+                        Copy-Item -LiteralPath $sf -Destination (Join-Path $eqP47 $f) -Force
+                    }
+                }
             }
         }
         # Ensure audiodg.exe (NT AUTHORITY\LOCAL SERVICE / Users) always has Read+Execute on DLL & ONNX weights

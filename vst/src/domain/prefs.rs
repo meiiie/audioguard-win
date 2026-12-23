@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+use super::audio_types::MODEL_SLOT_MAX;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
     #[default]
@@ -319,6 +321,8 @@ pub struct AppPrefs {
     pub dictate_gesture: DictateGesturePref,
     pub dictate_hud: bool,
     pub cough_guard: bool,
+    pub strict_gate: bool,
+    pub voice_lock: bool,
     pub model_slot: u8,
     pub mic_device: String,
     pub autostart: bool,
@@ -340,6 +344,8 @@ impl Default for AppPrefs {
             dictate_gesture: DictateGesturePref::Hybrid,
             dictate_hud: true,
             cough_guard: true,
+            strict_gate: false,
+            voice_lock: false,
             model_slot: 0,
             mic_device: String::new(),
             autostart: true,
@@ -391,7 +397,12 @@ impl AppPrefs {
         ));
         out.push_str(&format!("dictate_hud={}\n", u8::from(self.dictate_hud)));
         out.push_str(&format!("cough_guard={}\n", u8::from(self.cough_guard)));
-        out.push_str(&format!("model_slot={}\n", self.model_slot.min(1)));
+        out.push_str(&format!("strict_gate={}\n", u8::from(self.strict_gate)));
+        out.push_str(&format!("voice_lock={}\n", u8::from(self.voice_lock)));
+        out.push_str(&format!(
+            "model_slot={}\n",
+            self.model_slot.min(MODEL_SLOT_MAX)
+        ));
         out.push_str(&format!("mic_device={}\n", self.mic_device.trim()));
         out.push_str(&format!("autostart={}\n", u8::from(self.autostart)));
         out
@@ -431,9 +442,11 @@ impl AppPrefs {
             }
             "dictate_hud" => self.dictate_hud = parse_bool(val, true),
             "cough_guard" => self.cough_guard = parse_bool(val, true),
+            "strict_gate" => self.strict_gate = parse_bool(val, false),
+            "voice_lock" => self.voice_lock = parse_bool(val, false),
             "model_slot" => {
                 if let Ok(n) = val.parse::<u8>() {
-                    self.model_slot = n.min(1);
+                    self.model_slot = n.min(MODEL_SLOT_MAX);
                 }
             }
             "mic_device" => self.mic_device = val.to_string(),
@@ -491,7 +504,9 @@ mod tests {
         p.dictate_gesture = DictateGesturePref::Hold;
         p.dictate_hud = false;
         p.cough_guard = false;
-        p.model_slot = 1;
+        p.strict_gate = true;
+        p.voice_lock = true;
+        p.model_slot = 2;
         p.mic_device = "Microphone Array (Realtek)".into();
         p.autostart = false;
 
@@ -503,7 +518,9 @@ mod tests {
         assert_eq!(decoded.dictate_gesture, DictateGesturePref::Hold);
         assert!(!decoded.dictate_hud);
         assert!(!decoded.cough_guard);
-        assert_eq!(decoded.model_slot, 1);
+        assert!(decoded.strict_gate);
+        assert!(decoded.voice_lock);
+        assert_eq!(decoded.model_slot, 2);
         assert_eq!(decoded.mic_device, p.mic_device);
         assert!(!decoded.autostart);
     }

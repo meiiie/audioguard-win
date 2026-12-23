@@ -7,17 +7,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use audio_core::{HOP, RATE, pcm};
 
+use super::backend::{DenoiserBackend, HopOptions};
 pub use super::bridge::{
     NUM_PARAMS, PARAM_ATTEN_LIM, PARAM_ENABLED, PARAM_MIX, PARAM_MODE, PARAM_MUTE, ProcessorBridge,
 };
 use super::dfn3_engine::Dfn3Engine;
+use super::p47_engine::P47Engine;
 use super::resampler::{RingFifo, StreamResampler};
-use crate::domain::{LiveControlState, ShieldMode};
+use crate::domain::{
+    LiveControlState, MODEL_SLOT_P47_C1, MODEL_SLOT_STOCK, ShieldMode, VoiceprintBlob,
+};
 
 const XFER_STEP: f32 = 1.0 / HOP as f32;
 
 pub struct VstProcessor {
-    engine: Option<Box<Dfn3Engine>>,
+    engine: Option<DenoiserBackend>,
+    voiceprint: Option<VoiceprintBlob>,
     sample_rate: f32,
     block_size: usize,
     program: usize,
@@ -33,11 +38,19 @@ pub struct VstProcessor {
 }
 
 impl VstProcessor {
-    pub fn with_engine(
-        engine: Option<Box<Dfn3Engine>>,
+    pub fn with_backend(
+        mut engine: Option<DenoiserBackend>,
         initial_ctrl: Option<LiveControlState>,
+        initial_vp: Option<VoiceprintBlob>,
     ) -> Self {
-        let shared = Arc::new(ProcessorBridge::new(engine.is_some()));
+        let vp = initial_vp.filter(VoiceprintBlob::is_valid);
+        if let Some(eng) = engine.as_mut() {
+            eng.set_voiceprint(vp);
+        }
+        let init_slot = engine
+            .as_ref()
+            .map_or(MODEL_SLOT_STOCK, DenoiserBackend::slot);
+        let shared = Arc::new(ProcessorBridge::new(engine.is_some(), init_slot));
         if let Some(st) = initial_ctrl {
             shared.apply_live_control(st);
         }
@@ -45,6 +58,7 @@ impl VstProcessor {
         let init_enabled = shared.get_param(PARAM_ENABLED) >= 0.5;
         Self {
             engine,
+            voiceprint: vp,
             sample_rate: RATE as f32,
             block_size: HOP,
             program: 0,
@@ -60,9 +74,29 @@ impl VstProcessor {
         }
     }
 
+    pub fn with_engine(
+        engine: Option<Box<Dfn3Engine>>,
+        initial_ctrl: Option<LiveControlState>,
+    ) -> Self {
+        Self::with_backend(
+            engine.map(|e| DenoiserBackend::from_dfn3(MODEL_SLOT_STOCK, e)),
+            initial_ctrl,
+            None,
+        )
+    }
+
     pub fn with_models_dir(ll_dir: &Path) -> Result<Self, String> {
         let engine = Dfn3Engine::load(ll_dir)?;
         Ok(Self::with_engine(Some(engine), None))
+    }
+
+    pub fn with_p47_dirs(ll_dir: &Path, p47_dir: &Path) -> Result<Self, String> {
+        let engine = P47Engine::load(ll_dir, p47_dir)?;
+        Ok(Self::with_backend(
+            Some(DenoiserBackend::from_p47(MODEL_SLOT_P47_C1, engine)),
+            None,
+            None,
+        ))
     }
 
     pub fn bridge(&self) -> Arc<ProcessorBridge> {
@@ -135,6 +169,22 @@ impl VstProcessor {
 
     pub fn set_cough_guard(&self, enabled: bool) {
         self.shared.cough_guard.store(enabled, Ordering::Release);
+    }
+
+    pub fn set_strict_gate(&self, enabled: bool) {
+        self.shared.strict_gate.store(enabled, Ordering::Release);
+    }
+
+    pub fn set_voice_lock(&self, enabled: bool) {
+        self.shared.voice_lock.store(enabled, Ordering::Release);
+    }
+
+    pub fn set_voiceprint(&mut self, vp: Option<VoiceprintBlob>) {
+        let valid = vp.filter(VoiceprintBlob::is_valid);
+        self.voiceprint = valid;
+        if let Some(eng) = self.engine.as_mut() {
+            eng.set_voiceprint(valid);
+        }
     }
 
     pub fn set_audition_bypass(&self, bypass: bool) {
@@ -221,10 +271,21 @@ impl VstProcessor {
     }
 
     fn try_hot_swap_engine(&mut self) {
-        if let Ok(mut pend) = self.shared.pending_engine.try_lock()
-            && let Some(new_eng) = pend.take()
+        if let Ok(mut pend_vp) = self.shared.pending_voiceprint.try_lock()
+            && let Some(new_vp) = pend_vp.take()
         {
+            self.voiceprint = new_vp.filter(VoiceprintBlob::is_valid);
+            if let Some(eng) = self.engine.as_mut() {
+                eng.set_voiceprint(self.voiceprint);
+            }
+        }
+        if let Ok(mut pend) = self.shared.pending_engine.try_lock()
+            && let Some(mut new_eng) = pend.take()
+        {
+            new_eng.set_voiceprint(self.voiceprint);
+            let slot = new_eng.slot();
             let old = self.engine.replace(new_eng);
+            self.shared.active_slot.store(slot, Ordering::Release);
             if let Ok(mut ret) = self.shared.retired_engine.try_lock() {
                 *ret = old;
             }
@@ -287,6 +348,8 @@ impl VstProcessor {
             && !self.shared.audition_bypass.load(Ordering::Acquire);
         let filter_target = if enabled { 1.0f32 } else { 0.0f32 };
         let cough_guard = self.shared.cough_guard.load(Ordering::Acquire);
+        let strict_gate = self.shared.strict_gate.load(Ordering::Acquire);
+        let voice_lock = self.shared.voice_lock.load(Ordering::Acquire);
         let mode = ShieldMode::from_param(self.get_param(PARAM_MODE));
         let user_mix = self.get_param(PARAM_MIX);
         let att_lim_db = 6.0 + self.get_param(PARAM_ATTEN_LIM) * 94.0;
@@ -295,12 +358,16 @@ impl VstProcessor {
         if let Some(eng) = &mut self.engine {
             while self.in_fifo.pop_hop(&mut hop) {
                 self.filter_mix = step_towards(self.filter_mix, filter_target, 0.5);
-                let rep = eng.process_hop_with_report(
+                let rep = eng.process_hop(
                     &hop,
-                    mode,
-                    user_mix * self.filter_mix,
-                    att_lim_db,
-                    cough_guard,
+                    HopOptions {
+                        mode,
+                        mix: user_mix * self.filter_mix,
+                        att_lim_db,
+                        cough_guard,
+                        strict_gate,
+                        voice_lock,
+                    },
                 );
                 Self::update_max(&self.shared.gr_db_bits, rep.gr_db);
                 if rep.cough_active {
@@ -308,6 +375,11 @@ impl VstProcessor {
                 }
                 if rep.limiter_active {
                     self.shared.limit_latched.store(true, Ordering::Relaxed);
+                }
+                if rep.voice_lock_active {
+                    self.shared
+                        .voice_lock_latched
+                        .store(true, Ordering::Relaxed);
                 }
                 if native_48k {
                     for s in rep.frame {

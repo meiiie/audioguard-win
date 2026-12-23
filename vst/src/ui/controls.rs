@@ -1,7 +1,5 @@
 //! Pure `#![forbid(unsafe_code)]` reusable control primitives for Deck & Settings views.
 
-use crate::domain::HotkeySlot;
-
 use super::color::Palette;
 use super::deck_view::{HitTarget, TextAlign, TextSink, TextStyle, draw_focus_ring, scale_px};
 use super::state::{BtnId, DeckModel};
@@ -212,7 +210,7 @@ pub fn paint_feature_bar(
     dpi: u32,
     pal: &Palette,
     vi: bool,
-    dic_on: bool,
+    _dic_on: bool,
 ) {
     let s = dpi as f32 / 96.0;
     let sc = |v: i32| scale_px(v, dpi);
@@ -223,83 +221,142 @@ pub fn paint_feature_bar(
         Some((pal.bg_surface, 0.96)),
         Some((pal.border_subtle, 1.0 * s, 0.85)),
     );
-    let cg_r = RectI::new(
-        bar_r.left + sc(8),
-        bar_r.top + sc(9),
-        bar_r.left + sc(136),
-        bar_r.bottom - sc(9),
-    );
-    hits.push(HitTarget {
-        id: BtnId::QuickCoughGuard,
-        rect: cg_r,
-    });
-    let hov_cg = m.hover_btn == Some(BtnId::QuickCoughGuard);
-    let (cg_bg, cg_fg) = if m.control.cough_guard {
-        (pal.ok_fill, pal.ok_ink)
-    } else {
-        (
-            if hov_cg { pal.bg_hover } else { pal.bg_track },
-            pal.ink_secondary,
-        )
+
+    let gap = sc(6);
+    let inner_l = bar_r.left + sc(8);
+    let inner_r = bar_r.right - sc(8);
+    let cy0 = bar_r.top + sc(9);
+    let cy1 = bar_r.bottom - sc(9);
+    let strict_w = sc(100);
+    let model_w = sc(114);
+    let r_strict = RectI::new(inner_l, cy0, inner_l + strict_w, cy1);
+    let r_model = RectI::new(inner_r - model_w, cy0, inner_r, cy1);
+    let r_vlock = RectI::new(r_strict.right + gap, cy0, r_model.left - gap, cy1);
+
+    // 1. Strict Non-Speech Gate chip
+    let strict_lbl = match (vi, m.control.strict_gate) {
+        (true, true) => "Lọc gắt: Bật",
+        (true, false) => "Lọc gắt",
+        (false, true) => "Strict: On",
+        (false, false) => "Strict Gate",
     };
-    surf.round_rect(cg_r, 8.0 * s, Some((cg_bg, 1.0)), None);
-    if m.focus_btn == Some(BtnId::QuickCoughGuard) {
-        draw_focus_ring(surf, cg_r, 8.0 * s, s, pal);
-    }
-    let cg_lbl = match (vi, m.control.cough_guard) {
-        (true, true) => "Chặn ho: Bật",
-        (true, false) => "Chặn ho: Tắt",
-        (false, true) => "Cough: On",
-        (false, false) => "Cough: Off",
-    };
-    txt.draw_text(
-        cg_lbl,
-        cg_r,
-        TextStyle::MicroBold,
-        cg_fg,
-        TextAlign::Center,
+    paint_chip(
+        m,
+        surf,
+        txt,
+        hits,
+        BtnId::QuickStrictGate,
+        r_strict,
+        strict_lbl,
+        m.control.strict_gate,
         false,
+        dpi,
+        pal,
     );
 
-    let model_tag = if m.control.model_slot == 1 && m.settings.has_h4_models {
-        "H4 Beta"
-    } else {
-        "DFN3-LL"
+    // 2. CP-TSE Voice Lock chip ("Chỉ giọng bạn")
+    let vlock_lbl = match (vi, m.control.voice_lock, m.settings.has_voiceprint) {
+        (true, true, _) => "Chỉ giọng bạn ✓",
+        (true, false, true) => "Chỉ giọng bạn",
+        (true, false, false) => "Khóa giọng (5s)",
+        (false, true, _) => "Voice Lock ✓",
+        (false, false, true) => "Voice Lock",
+        (false, false, false) => "Voice Lock (5s)",
     };
-    let right_info = if dic_on {
-        if vi {
-            format!("{model_tag} · Ấn/giữ F8 để gõ")
-        } else {
-            format!("{model_tag} · Tap/hold F8 to type")
-        }
-    } else if vi {
-        format!(
-            "{model_tag} · {} bật F8",
-            m.settings
-                .prefs
-                .hotkey(HotkeySlot::ToggleDictate)
-                .format_label()
+    paint_chip(
+        m,
+        surf,
+        txt,
+        hits,
+        BtnId::QuickVoiceLock,
+        r_vlock,
+        vlock_lbl,
+        m.control.voice_lock,
+        !m.settings.has_voiceprint && m.hover_btn == Some(BtnId::QuickVoiceLock),
+        dpi,
+        pal,
+    );
+
+    // 3. Active Engine Core badge (cycles installed Stock / H4 / P47_C1 / P47_B1)
+    let slot = m.settings.effective_slot(m.control.model_slot);
+    let model_lbl = if vi {
+        format!("Lõi: {}", slot.short_tag())
+    } else {
+        format!("Core: {}", slot.short_tag())
+    };
+    paint_chip(
+        m,
+        surf,
+        txt,
+        hits,
+        BtnId::SetModelSlot,
+        r_model,
+        &model_lbl,
+        slot.is_p47(),
+        false,
+        dpi,
+        pal,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_chip(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    id: BtnId,
+    rect: RectI,
+    label: &str,
+    active: bool,
+    warn: bool,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let s = dpi as f32 / 96.0;
+    hits.push(HitTarget { id, rect });
+    let hov = m.hover_btn == Some(id);
+    let (bg, fg, border) = if active {
+        (
+            pal.ok_fill,
+            pal.ok_ink,
+            Some((pal.ok_accent, 1.0 * s, 0.55)),
+        )
+    } else if warn {
+        (
+            pal.warn_fill,
+            pal.warn_ink,
+            Some((pal.warn_accent, 1.0 * s, 0.45)),
         )
     } else {
-        format!(
-            "{model_tag} · {} voice F8",
-            m.settings
-                .prefs
-                .hotkey(HotkeySlot::ToggleDictate)
-                .format_label()
+        (
+            if hov { pal.bg_hover } else { pal.bg_track },
+            if hov {
+                pal.ink_primary
+            } else {
+                pal.ink_secondary
+            },
+            Some((
+                if hov {
+                    pal.border_strong
+                } else {
+                    pal.border_subtle
+                },
+                1.0 * s,
+                0.75,
+            )),
         )
     };
+    surf.round_rect(rect, 8.0 * s, Some((bg, 1.0)), border);
+    if m.focus_btn == Some(id) {
+        draw_focus_ring(surf, rect, 8.0 * s, s, pal);
+    }
     txt.draw_text(
-        &right_info,
-        RectI::new(
-            cg_r.right + sc(8),
-            bar_r.top,
-            bar_r.right - sc(10),
-            bar_r.bottom,
-        ),
-        TextStyle::Micro,
-        pal.ink_muted,
-        TextAlign::Right,
+        label,
+        rect,
+        TextStyle::MicroBold,
+        fg,
+        TextAlign::Center,
         false,
     );
 }

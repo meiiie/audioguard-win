@@ -1,6 +1,6 @@
-//! Zero-allocation streaming `DFN3-LL` engine combining DeepFilterNet3-LL,
-//! HarmonicShield (v4.1 / v6 SST / v7 SF-MRTSRC), `TransientGuard v2`, post-synthesis
-//! 68 Hz 4th-order Butterworth HPF, and `-1.0 dBFS` Soft-Knee True-Peak Limiting.
+//! Zero-allocation streaming `DFN3-LL` engine combining DeepFilterNet3-LL (Stock or H4 Beta),
+//! HarmonicShield (v4.1 / v6 SST / v7 SF-MRTSRC), `TransientGuard v2` + `Strict Non-Speech Gate`,
+//! `CP-TSE Voice Lock`, post-synthesis 68 Hz Butterworth HPF, and `-1.0 dBFS` Soft-Knee Limiting.
 
 #![forbid(unsafe_code)]
 
@@ -11,27 +11,18 @@ use audio_core::{
 };
 use df::{Complex32 as C, DFState};
 
+use super::backend::{HopOptions, HopReport};
 use super::cough_guard::CoughGuard;
-use super::dfn3_conv::{ConvPart, DF_BINS, DF_TAPS, ERB_BANDS, PackedGru512};
-use super::kernels::{G3H_HALF, H256, H512, gru_update_half};
-use super::onnx_pb::load_onnx_f32_map;
+use super::dfn3_conv::{DF_BINS, DF_TAPS, ERB_BANDS};
+use super::dfn3_core::Dfn3Core;
 use super::voice_chain::VoiceChain;
-use crate::domain::ShieldMode;
+use super::voice_lock::VoiceLock;
+use crate::domain::{ShieldMode, VoiceprintBlob};
 
 const SPEC_BINS: usize = HOP + 1;
 
-#[derive(Debug, Clone, Copy)]
-pub struct HopReport {
-    pub frame: Frame,
-    pub gr_db: f32,
-    pub cough_active: bool,
-    pub limiter_active: bool,
-}
-
 pub struct Dfn3Engine {
-    conv: Box<ConvPart>,
-    grus: Box<[PackedGru512; 6]>,
-    h: [[f32; H512]; 6],
+    core: Box<Dfn3Core>,
     fft: DFState,
     analysis_mem: [f32; HOP],
     synthesis_mem: [f32; HOP],
@@ -44,45 +35,18 @@ pub struct Dfn3Engine {
     shield_v6: SstHarmonicShieldV6,
     shield_v7: Box<HarmonicShieldV7>,
     cough_guard: CoughGuard,
+    voice_lock: VoiceLock,
     voice_chain: VoiceChain,
 }
 
 impl Dfn3Engine {
     pub fn load(ll_dir: &Path) -> Result<Box<Self>, String> {
-        let te = load_onnx_f32_map(&ll_dir.join("enc.onnx"))?;
-        let tb = load_onnx_f32_map(&ll_dir.join("erb_dec.onnx"))?;
-        let td = load_onnx_f32_map(&ll_dir.join("df_dec.onnx"))?;
-        let conv = ConvPart::from_maps(&te, &tb, &td)?;
-        let grus = Box::new([
-            PackedGru512::from_onnx(
-                &te,
-                "/emb_gru/Constant_3_output_0",
-                "/emb_gru/Constant_4_output_0",
-                "/emb_gru/Constant_5_output_0",
-            )?,
-            PackedGru512::from_onnx(
-                &tb,
-                "/emb_gru/Constant_3_output_0",
-                "/emb_gru/Constant_4_output_0",
-                "/emb_gru/Constant_5_output_0",
-            )?,
-            PackedGru512::from_onnx(
-                &tb,
-                "/emb_gru/Constant_9_output_0",
-                "/emb_gru/Constant_10_output_0",
-                "/emb_gru/Constant_11_output_0",
-            )?,
-            PackedGru512::from_onnx(&td, "onnx::GRU_358", "onnx::GRU_359", "onnx::GRU_360")?,
-            PackedGru512::from_onnx(&td, "onnx::GRU_378", "onnx::GRU_379", "onnx::GRU_380")?,
-            PackedGru512::from_onnx(&td, "onnx::GRU_398", "onnx::GRU_399", "onnx::GRU_400")?,
-        ]);
+        let core = Dfn3Core::load_dir(ll_dir)?;
         let fft = DFState::default();
         let analysis_scratch = fft.fft_forward.make_scratch_vec();
         let synthesis_scratch = fft.fft_inverse.make_scratch_vec();
         Ok(Box::new(Self {
-            conv,
-            grus,
-            h: [[0.0; H512]; 6],
+            core,
             fft,
             analysis_mem: [0.0; HOP],
             synthesis_mem: [0.0; HOP],
@@ -95,13 +59,13 @@ impl Dfn3Engine {
             shield_v6: SstHarmonicShieldV6::default(),
             shield_v7: Box::new(HarmonicShieldV7::new_vorbis()),
             cough_guard: CoughGuard::new(),
+            voice_lock: VoiceLock::new(),
             voice_chain: VoiceChain::new(),
         }))
     }
 
     pub fn reset(&mut self) {
-        self.conv.reset();
-        self.h = [[0.0; H512]; 6];
+        self.core.reset();
         self.fft.reset();
         self.analysis_mem.fill(0.0);
         self.synthesis_mem.fill(0.0);
@@ -112,7 +76,12 @@ impl Dfn3Engine {
         self.shield_v6.reset();
         self.shield_v7.reset();
         self.cough_guard.reset();
+        self.voice_lock.reset();
         self.voice_chain.reset();
+    }
+
+    pub fn set_voiceprint(&mut self, vp: Option<VoiceprintBlob>) {
+        self.voice_lock.set_voiceprint(vp);
     }
 
     fn analysis_zero_alloc(
@@ -152,24 +121,6 @@ impl Dfn3Engine {
         }
     }
 
-    fn step_gru(&mut self, idx: usize, x: &[f32; H512]) {
-        let avx = self.conv.use_avx2;
-        let h_prev = self.h[idx];
-        let mut wx = [0.0f32; G3H_HALF];
-        let mut rh = [0.0f32; G3H_HALF];
-        for half in 0..2usize {
-            self.grus[idx].gemv1_half(false, half, x, &mut wx, avx);
-            self.grus[idx].gemv1_half(true, half, &h_prev, &mut rh, avx);
-            let off = half * H256;
-            gru_update_half(
-                &wx,
-                &rh,
-                &h_prev[off..off + H256],
-                &mut self.h[idx][off..off + H256],
-            );
-        }
-    }
-
     fn run_dfn3_network(&mut self) -> ([f32; ERB_BANDS], [f32; DF_BINS * DF_TAPS * 2]) {
         let spec = &self.history[DF_TAPS - 1];
         let mut bands = [0.0f32; ERB_BANDS];
@@ -187,29 +138,7 @@ impl Dfn3Engine {
             feat_spec[i] = x.re;
             feat_spec[i + DF_BINS] = x.im;
         }
-
-        let mut h_in = [0.0f32; H512];
-        self.conv.enc_pre_gru(&bands, &feat_spec, &mut h_in);
-        self.step_gru(0, &h_in);
-        let h_enc = self.h[0];
-        let (mut emb, mut eh, mut dh) = ([0.0f32; H512], [0.0f32; H512], [0.0f32; H512]);
-        self.conv
-            .enc_out_and_dec_in(&h_enc, &mut emb, &mut eh, &mut dh);
-        self.step_gru(1, &eh);
-        let h_e0 = self.h[1];
-        self.step_gru(2, &h_e0);
-        let h_e1 = self.h[2];
-        self.step_gru(3, &dh);
-        let h_d0 = self.h[3];
-        self.step_gru(4, &h_d0);
-        let h_d1 = self.h[4];
-        self.step_gru(5, &h_d1);
-        let h_d2 = self.h[5];
-
-        let mut gains = [0.0f32; ERB_BANDS];
-        let mut weights = [0.0f32; DF_BINS * DF_TAPS * 2];
-        self.conv.erb_post_gru(&h_e1, &mut gains);
-        self.conv.df_post_gru(&emb, &h_d2, &mut weights);
+        let (gains, weights, _) = self.core.step(&bands, &feat_spec);
         (gains, weights)
     }
 
@@ -273,7 +202,6 @@ impl Dfn3Engine {
             .frame
     }
 
-    /// Extended zero-allocation hop processor returning denoised audio + real-time telemetry.
     pub fn process_hop_with_report(
         &mut self,
         input: &Frame,
@@ -282,7 +210,22 @@ impl Dfn3Engine {
         att_lim_db: f32,
         cough_guard: bool,
     ) -> HopReport {
-        let mix_c = mix.clamp(0.0, 1.0);
+        self.process_hop_opts(
+            input,
+            HopOptions {
+                mode,
+                mix,
+                att_lim_db,
+                cough_guard,
+                strict_gate: false,
+                voice_lock: false,
+            },
+        )
+    }
+
+    /// Extended zero-allocation hop processor returning denoised audio + real-time telemetry.
+    pub fn process_hop_opts(&mut self, input: &Frame, opts: HopOptions) -> HopReport {
+        let mix_c = opts.mix.clamp(0.0, 1.0);
 
         // Feed unmodified full-band audio to DFN3-LL so ERB band 0 and low-bin unit norm match training.
         self.history.rotate_left(1);
@@ -314,17 +257,19 @@ impl Dfn3Engine {
             }
         }
 
-        self.apply_shield(mode, input, &raw_spec, &mut enhanced);
-        let cough_active = if cough_guard && mix_c > 0.01 {
-            self.cough_guard.process_frame(input, &mut enhanced).1
+        self.apply_shield(opts.mode, input, &raw_spec, &mut enhanced);
+        let cough_active = if (opts.cough_guard || opts.strict_gate) && mix_c > 0.01 {
+            self.cough_guard
+                .process_frame_ext(input, &mut enhanced, opts.strict_gate)
+                .1
         } else {
             false
         };
 
-        let att_alpha = if att_lim_db >= 99.5 {
+        let att_alpha = if opts.att_lim_db >= 99.5 {
             0.0
         } else {
-            10.0f32.powf(-att_lim_db.clamp(6.0, 100.0) / 20.0)
+            10.0f32.powf(-opts.att_lim_db.clamp(6.0, 100.0) / 20.0)
         };
         let dry_alpha = (1.0 - mix_c) + mix_c * att_alpha;
         if dry_alpha > 1e-6 {
@@ -333,18 +278,6 @@ impl Dfn3Engine {
                 *e = C::new(wet * e.re + dry_alpha * r.re, wet * e.im + dry_alpha * r.im);
             }
         }
-
-        let mut e_in = 0.0f32;
-        let mut e_out = 0.0f32;
-        for (r, e) in raw_spec.iter().zip(&enhanced) {
-            e_in += r.re * r.re + r.im * r.im;
-            e_out += e.re * e.re + e.im * e.im;
-        }
-        let gr_db = if e_in > 1e-8 && mix_c > 0.01 {
-            (10.0 * ((e_in + 1e-12) / (e_out + 1e-12)).log10()).clamp(0.0, 48.0)
-        } else {
-            0.0
-        };
 
         enhanced[0].im = 0.0;
         enhanced[HOP].im = 0.0;
@@ -362,6 +295,24 @@ impl Dfn3Engine {
             }
         }
 
+        let voice_lock_active = self.voice_lock.process_hop(
+            input,
+            &raw_spec,
+            &mut out,
+            opts.voice_lock && mix_c > 0.01,
+        );
+
+        let (mut e_in, mut e_out) = (0.0f32, 0.0f32);
+        for (&x, &y) in input.iter().zip(&out) {
+            e_in += x * x;
+            e_out += y * y;
+        }
+        let gr_db = if e_in > 1e-8 && mix_c > 0.01 {
+            (10.0 * ((e_in + 1e-12) / (e_out + 1e-12)).log10()).clamp(0.0, 48.0)
+        } else {
+            0.0
+        };
+
         let limiter_active = if mix_c > 0.01 {
             VoiceChain::soft_limit_frame(&mut out)
         } else {
@@ -372,6 +323,7 @@ impl Dfn3Engine {
             gr_db,
             cough_active,
             limiter_active,
+            voice_lock_active,
         }
     }
 }

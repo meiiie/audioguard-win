@@ -310,6 +310,78 @@ fn draw_audition_pill(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_audition_ready_pills(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    right: i32,
+    top: i32,
+    bot: i32,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let sc = |v: i32| scale_px(v, dpi);
+    let str_t = deck_strings(m.lang);
+    let playing_raw = matches!(m.audition, AuditionUi::PlayingRaw { .. });
+    let playing_clean = matches!(m.audition, AuditionUi::PlayingClean { .. });
+    let gap = sc(6);
+    let r_rec = RectI::new(right - sc(72), top, right, bot);
+    let r_clean = RectI::new(r_rec.left - gap - sc(78), top, r_rec.left - gap, bot);
+    let r_raw = RectI::new(r_clean.left - gap - sc(66), top, r_clean.left - gap, bot);
+    draw_audition_pill(
+        m,
+        surf,
+        txt,
+        hits,
+        BtnId::AuditionPlayRaw,
+        r_raw,
+        if playing_raw {
+            str_t.act_stop_test
+        } else {
+            str_t.act_play_raw
+        },
+        playing_raw,
+        pal.warn_accent,
+        pal.warn_fill,
+        dpi,
+        pal,
+    );
+    draw_audition_pill(
+        m,
+        surf,
+        txt,
+        hits,
+        BtnId::AuditionPlayClean,
+        r_clean,
+        if playing_clean {
+            str_t.act_stop_test
+        } else {
+            str_t.act_play_clean
+        },
+        playing_clean,
+        pal.ok_accent,
+        pal.ok_fill,
+        dpi,
+        pal,
+    );
+    draw_audition_pill(
+        m,
+        surf,
+        txt,
+        hits,
+        BtnId::MicAudition,
+        r_rec,
+        str_t.act_re_record,
+        false,
+        pal.wave_cobalt,
+        pal.accent_soft,
+        dpi,
+        pal,
+    );
+}
+
 /// Renders the upper-right RAM A/B audition pill(s) inside the Control acoustic bay.
 pub fn paint_audition_bar(
     m: &DeckModel,
@@ -355,65 +427,24 @@ pub fn paint_audition_bar(
             dpi,
             pal,
         ),
+        AuditionUi::EnrollingVoice { .. } => draw_audition_pill(
+            m,
+            surf,
+            txt,
+            hits,
+            BtnId::EnrollVoice,
+            RectI::new(right - sc(82), top, right, bot),
+            str_t.act_stop_test,
+            true,
+            pal.accent_fill,
+            pal.accent_soft,
+            dpi,
+            pal,
+        ),
         AuditionUi::Ready { .. }
         | AuditionUi::PlayingRaw { .. }
         | AuditionUi::PlayingClean { .. } => {
-            let playing_raw = matches!(m.audition, AuditionUi::PlayingRaw { .. });
-            let playing_clean = matches!(m.audition, AuditionUi::PlayingClean { .. });
-            let gap = sc(6);
-            let r_rec = RectI::new(right - sc(72), top, right, bot);
-            let r_clean = RectI::new(r_rec.left - gap - sc(78), top, r_rec.left - gap, bot);
-            let r_raw = RectI::new(r_clean.left - gap - sc(66), top, r_clean.left - gap, bot);
-            draw_audition_pill(
-                m,
-                surf,
-                txt,
-                hits,
-                BtnId::AuditionPlayRaw,
-                r_raw,
-                if playing_raw {
-                    str_t.act_stop_test
-                } else {
-                    str_t.act_play_raw
-                },
-                playing_raw,
-                pal.warn_accent,
-                pal.warn_fill,
-                dpi,
-                pal,
-            );
-            draw_audition_pill(
-                m,
-                surf,
-                txt,
-                hits,
-                BtnId::AuditionPlayClean,
-                r_clean,
-                if playing_clean {
-                    str_t.act_stop_test
-                } else {
-                    str_t.act_play_clean
-                },
-                playing_clean,
-                pal.ok_accent,
-                pal.ok_fill,
-                dpi,
-                pal,
-            );
-            draw_audition_pill(
-                m,
-                surf,
-                txt,
-                hits,
-                BtnId::MicAudition,
-                r_rec,
-                str_t.act_re_record,
-                false,
-                pal.wave_cobalt,
-                pal.accent_soft,
-                dpi,
-                pal,
-            );
+            paint_audition_ready_pills(m, surf, txt, hits, right, top, bot, dpi, pal);
         }
     }
 }

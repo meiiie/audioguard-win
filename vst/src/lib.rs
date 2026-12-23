@@ -149,7 +149,10 @@ mod tests {
             att_lim: 0.75,
             cough_guard: true,
             audition_bypass: true,
-            model_slot: 1,
+            strict_gate: true,
+            voice_lock: true,
+            model_slot: 2,
+            vp_seq: 3,
         };
         let dec = LiveControlState::decode(&st.encode()).expect("valid CRC32 payload");
         assert_eq!(dec, st);

@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::audio_types::ShieldMode;
+use super::audio_types::{MODEL_SLOT_MAX, ShieldMode};
 
 pub const CTRL_MAGIC: u32 = 0x4147_4C56; // "AGLV"
 pub const TELEM_MAGIC: u32 = 0x4147_544D; // "AGTM"
@@ -32,7 +32,10 @@ pub struct LiveControlState {
     pub att_lim: f32, // 0.0..=1.0 -> 6..100 dB
     pub cough_guard: bool,
     pub audition_bypass: bool,
-    pub model_slot: u8, // 0 = Stock DFN3-LL (MIT), 1 = P41_H4 Beta (0 ms Folded LoRA)
+    pub strict_gate: bool,
+    pub voice_lock: bool,
+    pub model_slot: u8, // 0 = Stock DFN3-LL, 1 = P41_H4 Beta, 2 = P47_C1, 3 = P47_B1
+    pub vp_seq: u8,     // Incremented when RAM-enrolled voiceprint updates on disk
 }
 
 impl Default for LiveControlState {
@@ -46,7 +49,10 @@ impl Default for LiveControlState {
             att_lim: 1.0,
             cough_guard: true,
             audition_bypass: false,
+            strict_gate: false,
+            voice_lock: false,
             model_slot: 0,
+            vp_seq: 0,
         }
     }
 }
@@ -69,8 +75,10 @@ impl LiveControlState {
         let flags = u32::from(self.enabled)
             | (u32::from(self.muted) << 1)
             | (u32::from(self.cough_guard) << 2)
-            | (u32::from(self.audition_bypass) << 3);
-        let extra = u32::from(self.model_slot.min(1));
+            | (u32::from(self.audition_bypass) << 3)
+            | (u32::from(self.strict_gate) << 4)
+            | (u32::from(self.voice_lock) << 5);
+        let extra = u32::from(self.model_slot.min(MODEL_SLOT_MAX)) | (u32::from(self.vp_seq) << 8);
         buf[0..4].copy_from_slice(&CTRL_MAGIC.to_le_bytes());
         buf[4..8].copy_from_slice(&self.seq.to_le_bytes());
         buf[8..12].copy_from_slice(&flags.to_le_bytes());
@@ -113,7 +121,10 @@ impl LiveControlState {
             att_lim: att_lim.clamp(0.0, 1.0),
             cough_guard: (flags & 4) != 0,
             audition_bypass: (flags & 8) != 0,
-            model_slot: (extra & 0xFF).min(1) as u8,
+            strict_gate: (flags & 16) != 0,
+            voice_lock: (flags & 32) != 0,
+            model_slot: (extra & 0xFF).min(u32::from(MODEL_SLOT_MAX)) as u8,
+            vp_seq: ((extra >> 8) & 0xFF) as u8,
         })
     }
 }
@@ -131,6 +142,8 @@ pub struct LiveTelemetry {
     pub cough_active: bool,
     pub limiter_active: bool,
     pub gr_db_x4: u8, // 0..=255 -> 0.00..=63.75 dB real gain reduction
+    pub voice_lock_active: bool,
+    pub active_slot: u8, // 0..=3 active engine slot inside VST2
 }
 
 impl LiveTelemetry {
@@ -154,7 +167,9 @@ impl LiveTelemetry {
             | ((self.mode.min(3)) << 4)
             | (u32::from(self.cough_active) << 6)
             | (u32::from(self.limiter_active) << 7)
-            | (u32::from(self.gr_db_x4) << 8);
+            | (u32::from(self.gr_db_x4) << 8)
+            | (u32::from(self.voice_lock_active) << 16)
+            | (u32::from(self.active_slot.min(MODEL_SLOT_MAX)) << 17);
         buf[0..4].copy_from_slice(&TELEM_MAGIC.to_le_bytes());
         buf[4..12].copy_from_slice(&self.heartbeat_ms.to_le_bytes());
         buf[12..16].copy_from_slice(&self.in_peak.clamp(0.0, 1.0).to_bits().to_le_bytes());
@@ -197,6 +212,8 @@ impl LiveTelemetry {
             cough_active: (flags & 64) != 0,
             limiter_active: (flags & 128) != 0,
             gr_db_x4: ((flags >> 8) & 0xFF) as u8,
+            voice_lock_active: (flags & (1 << 16)) != 0,
+            active_slot: ((flags >> 17) & 0x7).min(u32::from(MODEL_SLOT_MAX)) as u8,
         })
     }
 

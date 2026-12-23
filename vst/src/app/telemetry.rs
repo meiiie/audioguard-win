@@ -9,7 +9,7 @@ use std::thread;
 
 use super::live_mic::{AuditionState, LiveMicMonitor};
 use super::setup_actions::{ActionOutcome, SetupAction, execute_setup_action};
-use crate::domain::{Lang, LiveTelemetry};
+use crate::domain::{Lang, LiveTelemetry, MODEL_SLOT_P47_C1};
 use crate::ui::settings_state::{DictateUiState, SettingsTab};
 use crate::ui::state::{AudioSource, AuditionUi, BtnId, DeckModel, LiveFrame, View};
 
@@ -49,6 +49,9 @@ fn map_audition_ui(state: AuditionState) -> AuditionUi {
     match state {
         AuditionState::Idle => AuditionUi::Idle,
         AuditionState::Recording { elapsed_s, max_s } => AuditionUi::Recording { elapsed_s, max_s },
+        AuditionState::EnrollingVoice { elapsed_s, max_s } => {
+            AuditionUi::EnrollingVoice { elapsed_s, max_s }
+        }
         AuditionState::Ready { duration_s, cut_db } => AuditionUi::Ready { duration_s, cut_db },
         AuditionState::PlayingRaw {
             progress,
@@ -81,9 +84,10 @@ fn demo_live_frame(dt: f32, poll_count: u32, audition: AuditionUi, rm: bool) -> 
         in_db: -18.0,
         out_db: -24.0,
         reduction_db: 18.4,
-        proc_ms: 2.1,
+        proc_ms: 3.6,
         cough_active: poll_count % 20 < 4,
         limiter_active: false,
+        voice_lock_active: poll_count % 20 >= 10 && poll_count % 20 < 15,
         bands: [0.0; 37],
         has_real_bands: false,
         has_engine: true,
@@ -114,6 +118,7 @@ fn vst_telemetry_frame(dt: f32, t: LiveTelemetry, audition: AuditionUi, rm: bool
         proc_ms: 0.0,
         cough_active: t.cough_active,
         limiter_active: t.limiter_active,
+        voice_lock_active: t.voice_lock_active,
         bands: [0.0; 37],
         has_real_bands: false,
         has_engine: t.has_models,
@@ -142,6 +147,7 @@ pub fn sample_live_frame(
     let aud_active = matches!(
         mic_aud,
         AuditionUi::Recording { .. }
+            | AuditionUi::EnrollingVoice { .. }
             | AuditionUi::PlayingRaw { .. }
             | AuditionUi::PlayingClean { .. }
     );
@@ -163,6 +169,7 @@ pub fn sample_live_frame(
             proc_ms: snap.proc_ms,
             cough_active: snap.cough_active,
             limiter_active: snap.limiter_active,
+            voice_lock_active: snap.voice_lock_active,
             bands: snap.bands,
             has_real_bands: snap.mic_active || aud_active,
             has_engine: snap.has_engine,
@@ -237,12 +244,31 @@ pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
         model.wave.noise_amp = 0.42;
         model.meter.step_gr(18.4, true, false, 0.033, false);
     }
+    if has("--demo-p47-voicelock") {
+        model.vst_live = true;
+        model.control.model_slot = MODEL_SLOT_P47_C1;
+        model.settings.prefs.model_slot = MODEL_SLOT_P47_C1;
+        model.control.strict_gate = true;
+        model.settings.prefs.strict_gate = true;
+        model.control.voice_lock = true;
+        model.settings.prefs.voice_lock = true;
+        model.settings.has_h4_models = true;
+        model.settings.has_p47_c1 = true;
+        model.settings.has_p47_b1 = true;
+        model.settings.has_voiceprint = true;
+        model.wave.voice_amp = 0.76;
+        model.wave.noise_amp = 0.36;
+        model.meter.step_gr(22.6, false, false, 0.033, false);
+        model.meter.step_voice_lock(true, 0.033);
+    }
     if has("--demo-dictate-on") {
         model.settings.dictate_state = DictateUiState::Running;
         model.control.mode = 3;
         model.mode_pill.set_target(3.0);
         model.mode_pill.value = 3.0;
         model.settings.has_h4_models = true;
+        model.settings.has_p47_c1 = true;
+        model.settings.has_p47_b1 = true;
     }
     if has("--demo-settings-hotkeys") {
         model.view = View::Settings;
@@ -253,6 +279,15 @@ pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
         model.view = View::Settings;
         model.settings.tab = SettingsTab::AudioModels;
         model.settings.has_h4_models = true;
+        model.settings.has_p47_c1 = true;
+        model.settings.has_p47_b1 = true;
+        model.settings.has_voiceprint = true;
+        model.control.model_slot = MODEL_SLOT_P47_C1;
+        model.settings.prefs.model_slot = MODEL_SLOT_P47_C1;
+        model.control.strict_gate = true;
+        model.settings.prefs.strict_gate = true;
+        model.control.voice_lock = true;
+        model.settings.prefs.voice_lock = true;
         model.mic_name = "Realtek(R) Audio".into();
         model.sys.models_ready = true;
         model.sys.eq_apo_installed = true;

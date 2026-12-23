@@ -1,6 +1,6 @@
 # AudioGuard-Win VST2 Plugin & Streamer Mic Deck
 
-Standalone 64-bit Windows VST 2.4 audio plugin (`audioguard_vst.dll`) and native Win32 live control deck (`audioguard_deck.exe`) wrapping AudioGuard-Win's pure-Rust AVX2+FMA **DeepFilterNet3-LL** denoiser, **HarmonicShield** (`v4.1 Universal`, `v6 SST`, `v7 SF-MRTSRC`), **0 ms causal `TransientGuard v2`**, **68 Hz 4th-order Butterworth HPF + `-1.0 dBFS` Soft-Knee True-Peak Limiter (`VoiceChain`)**, optional **P41_H4 Beta** folded LoRA weights, and **Bài 18 Voice-to-Keyboard Dictation (`F8`)**.
+Standalone 64-bit Windows VST 2.4 audio plugin (`audioguard_vst.dll`) and native Win32 live control deck (`audioguard_deck.exe`) wrapping AudioGuard-Win's pure-Rust AVX2+FMA **DeepFilterNet3-LL** denoiser, optional **P41_H4 Beta** (0 ms folded LoRA) and **P47_C1 / P47_B1** (Immutable Stock + Private Singing + Dual-Branch CleanGate + Neural Router), **HarmonicShield** (`v4.1`, `v6 SST`, `v7 SF-MRTSRC`), **0 ms `TransientGuard v2` + opt-in `Strict Non-Speech Gate`**, **5 s RAM `CP-TSE Voice Lock`**, **Post-Synthesis 68 Hz Butterworth HPF + `-1.0 dBFS` Soft-Knee Limiter (`VoiceChain`)**, and **Bài 18 Voice-to-Keyboard Dictation (`F8`)**.
 
 Use it directly inside **Equalizer APO** (filtering your physical Windows microphone globally for Discord, Zoom, Zalo, and games without VB-CABLE or disabling Secure Boot) or inside **OBS Studio**, **Reaper**, **Audacity**, and **VoiceMeeter**.
 
@@ -10,8 +10,8 @@ Every module inside `vst/src/` is organized into 5 unidirectional layers enforce
 
 | Layer | Path | Rules enforced by CI / `build_vst.ps1` | Responsibility |
 |---|---|---|---|
-| **1. Domain** | `vst/src/domain/` | `#![forbid(unsafe_code)]`, 0 I/O, 0 `windows_sys`, 0 `df`, 0 imports from outer layers | `ShieldMode`, `ModelSlot`, `MeterBallistics`, CRC32 `LiveControlState`/`LiveTelemetry`, `AppPrefs`, `HotkeySpec` |
-| **2. DSP** | `vst/src/dsp/` | 0 `windows_sys`, 0 `app`/`infra`/`ui`, `0` per-hop heap allocations (`tests/no_alloc.rs`) | `Dfn3Engine`, AVX2+FMA `kernels`, `VoiceChain` (68 Hz HPF + soft-knee limiter), `TransientGuard v2`, `VstProcessor`, `ProcessorBridge`, 37-band Goertzel `spectrum` |
+| **1. Domain** | `vst/src/domain/` | `#![forbid(unsafe_code)]`, 0 I/O, 0 `windows_sys`, 0 `df`, 0 imports from outer layers | `ShieldMode`, `ModelSlot` (`Stock`/`H4Beta`/`P47C1`/`P47B1`), `MeterBallistics`, CRC32 `LiveControlState`/`LiveTelemetry`/`VoiceprintBlob`, `AppPrefs`, `HotkeySpec` |
+| **2. DSP** | `vst/src/dsp/` | 0 `windows_sys`, 0 `app`/`infra`/`ui`, `0` per-hop heap allocations (`tests/no_alloc.rs`) | `DenoiserBackend`, `Dfn3Core`, `Dfn3Engine`, `P47Engine` + parallel `P47PrivWorker`, `P47RouterNet`/`P47GateNet`, `VoiceLock` (`CP-TSE`), `VoiceChain`, `TransientGuard v2` + `Strict Non-Speech Gate`, `VstProcessor`, `ProcessorBridge`, 37-band `spectrum` |
 | **3. Application** | `vst/src/app/` | Use-case orchestration only | `LiveMicMonitor`, 15 s RAM A/B `audition`, live telemetry frame assembly, `setup_core` / `setup_actions` / `setup_crypto` |
 | **4. Infrastructure** | `vst/src/infra/` | All Win32 FFI, Registry, Filesystem IPC, WinMM, and VST2 C-ABI adapters isolated here | `vst2` (`VSTPluginMain`), `ipc_store` (`VstIpcWatcher`, `AuditionBypassGuard`), `win_audio_io`, `eqapo`, `hotkeys`, `dictate_mgr`, `deck_shell`, `win_dib`, `win_tray`, `win_window`, `win_cli` |
 | **5. Pure UI** | `vst/src/ui/` | `#![forbid(unsafe_code)]`, 0 I/O, 0 wall-clock (`Instant`), 0 `windows_sys`, depends only on `domain` | Deterministic pixel & SVG SDF renderer, OKLab palette, analytical springs, `Neko Peek` brand mark, 24-LED Gain Reduction meter + Peak-Hold + `HO`/`ĐỈNH` LEDs, A/B playhead rail, physical hotkey keycaps |
@@ -34,10 +34,10 @@ Control your physical microphone mid-call or mid-game without opening Equalizer 
 | `Ctrl+Alt+D` | Toggle Voice Typing (`F8`) | Starts/stops Bài 18 offline Vietnamese/English keyboard dictation (`Zipformer-Vi <0.2s` / `Auto-Vi`) |
 
 Highlights:
-- **Studio Precision Instrumentation:** 24-segment Gain Reduction LED meter with 1.15 s gravity-weighted Peak-Hold cursor, tabular monospace (`Consolas`) dB readout, phosphor `HO`/`CGH` and `ĐỈNH`/`LIM` status micro-LEDs, smooth A/B audition playback progress rail, and tactile physical hardware keycaps (`Ctrl` `Alt` `N`) in Settings.
+- **Studio Precision Instrumentation:** 24-segment Gain Reduction LED meter with 1.15 s gravity-weighted Peak-Hold cursor, tabular monospace (`Consolas`) dB readout, phosphor `HO`/`CGH`, `KHÓA`/`LCK` (Voice Lock), and `ĐỈNH`/`LIM` status micro-LEDs, smooth A/B audition playback progress rail, quick-toggle bar (`Lọc gắt` / `Chỉ giọng bạn` / active core), and tactile physical hardware keycaps (`Ctrl` `Alt` `N`) in Settings.
 - **Official The Wiii Lab x AudioGuard Brand System (`vst/src/ui/brand.rs`, `vst/build.rs`):** canonical 256x256 cubic Bézier **Neko Peek** mark rendered via 4x4 SSAA + linear-light gamma-2.2 compositing, plus an 8-resolution Win32 `.ico` (`256px` PNG-in-ICO + `128..16px` DIB) generated procedurally at build time.
-- **Real-Time Living Audio & 15 s RAM A/B Studio:** opens the selected Windows microphone in RAM when visible (`winmm.dll` 48 kHz), drives 37 Goertzel spectrum bars (`85 Hz - 7.6 kHz`), auto-engages `AuditionBypassGuard` during recording so Equalizer APO never double-filters A/B takes, and lets you switch Mode/Cut live while comparing `Raw` vs `Filtered`.
-- **Macro CLI:** `audioguard_deck.exe --cmd <action>` supports `toggle`, `on`, `off`, `mute`, `unmute`, `mute-toggle`, `mode [0|1|2|3|v7]`, `att [max|natural|light]`, `cough [on|off|toggle]`, `model [stock|h4]`, `mix <0..100>`, `status`.
+- **Real-Time Living Audio, 15 s RAM A/B Studio & 5 s RAM Voice Lock:** opens the selected Windows microphone in RAM when visible (`winmm.dll` 48 kHz), drives 37 Goertzel spectrum bars (`85 Hz - 7.6 kHz`), auto-engages `AuditionBypassGuard` during A/B recording and 5 s RAM voiceprint enrollment (zero raw WAV saved to disk), and syncs `voiceprint_vst.bin` (288-byte CRC32 profile) live into `audioguard_vst.dll`.
+- **Macro CLI:** `audioguard_deck.exe --cmd <action>` supports `toggle`, `on`, `off`, `mute`, `unmute`, `mute-toggle`, `mode [0|1|2|3|v7]`, `att [max|natural|light]`, `cough [on|off|toggle]`, `strict [on|off|toggle]`, `voicelock [on|off|toggle]`, `model [stock|h4|p47c1|p47b1]`, `mix <0..100>`, `status`.
 - **Cross-session IPC with zero Admin at runtime:** 32-byte CRC32-protected `C:\Users\Public\AudioGuard\live_state.bin` and `live_telemetry.bin` (carries peak meters, quantized GR dB, and cough/limiter flags).
 
 ## Quick install (`.exe`, `.msi`, or 1-line PowerShell)
@@ -101,6 +101,13 @@ Recorded on Windows 11 x64 (Intel Core i7-11800H, 48 kHz, 480-sample / 10 ms hop
 | **VocalSet Singing (`n=20`, Preset 3 v7)** | `-0.55 dB` med (`-1.04` mean) | `-0.55 dB` med (`-1.04` mean) | **`-0.55 dB` med (`-1.04` mean, `0.00 dB` delta)** |
 | **VIVOS Vietnamese Speech (`n=20`, Preset 0/1)** | `-0.22 dB` med (`-0.25` mean) | `-0.22 dB` med (`-0.25` mean) | **`-0.29 dB` med (`-0.35` mean)** |
 | **Hot Speech `5.0x` overload (`+14 dB`)** | Hard clips at `1.0000` | Hard clips at `1.0000` | **`0` hard clips (`max_abs = 0.9811`)** |
+
+### Pure-Rust v12 multi-engine & Strict Non-Speech Gate measurements (`audioguard_vst.dll` C ABI)
+
+- **Pure-Rust `P47_C1` CPU latency (500 hops, 0 allocs/hop):** `Speech` `2.83 ms` (`p95 4.75 ms`, `0` > 10 ms), `Singing` `2.97 ms` (`p95 4.84 ms`, `0` > 10 ms), `Universal` `4.83 ms` (`p95 6.25 ms`, `0` > 10 ms); bit-exact `0.00` diff vs Stock on `Speech` and `< 1e-5` parity vs ONNX Runtime on `p47_router.onnx` & `p47_gate.onnx`.
+- **`P47_C1` Singing branch (`Mode: Singing`):** VocalSet Singing `-0.02 dB` median while attenuating ESC-50 Cough `-16.18 dB`, Sneeze `-22.10 dB`, Laugh `-20.40 dB`, Crying Baby `-25.68 dB`, Keyboard `-33.34 dB`.
+- **`Strict Non-Speech Gate` (`P47_C1 Universal + Strict`):** preserves VIVOS Vietnamese speech (`-0.33 dB` median) while deepening suppression on ESC-50 Snoring (`-14.96` -> `-21.15 dB`), Breathing (`-24.65` -> `-30.14 dB`), Laughing (`-17.64` -> `-19.23 dB`), Coughing (`-16.72` -> `-18.01 dB`), Crying Baby (`-40.05 dB`), and Clapping (`-56.80 dB`).
+- **`CP-TSE Voice Lock` (0-DLL pure-Rust 5 s RAM voiceprint, E2E through `audioguard_vst.dll`):** preserves target speaker VIVOS held-out speech (`-0.76 dB` median) while cutting cross-gender VIVOS impostors `-29.12 dB` median (`5/5` > 12 dB; same-gender similar voices remain an honest limitation without an external 28 MB neural speaker embedding model).
 
 ## Parameters and presets
 

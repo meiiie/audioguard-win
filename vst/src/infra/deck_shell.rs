@@ -22,8 +22,10 @@ use super::eqapo::enumerate_input_mics;
 use super::hotkeys::{
     load_app_prefs, register_deck_hotkeys, save_app_prefs, sync_windows_autostart,
 };
-use super::ipc_store::{is_telemetry_fresh, read_control, read_telemetry, write_control};
-use super::model_paths::discover_models_dir_for_slot;
+use super::ipc_store::{
+    is_telemetry_fresh, read_control, read_telemetry, read_voiceprint, write_control,
+};
+use super::model_paths::probe_model_inventory;
 use super::win_dib::{FontCache, GdiTextSink, RetainedDib};
 use super::win_tray::TrayController;
 use super::win_window::{
@@ -33,7 +35,7 @@ use super::win_window::{
 use crate::app::live_mic::LiveMicMonitor;
 use crate::app::setup_actions::SetupAction;
 use crate::app::telemetry::{ActionChannel, apply_demo_flags, sample_live_frame};
-use crate::domain::{HotkeySpec, Lang, LiveControlState, MODEL_SLOT_H4_BETA, ThemePref};
+use crate::domain::{HotkeySpec, Lang, LiveControlState, ThemePref};
 use crate::ui::deck_view::{HitTarget, paint_deck};
 use crate::ui::settings_state::DictateUiState;
 use crate::ui::state::{BtnId, DeckEffect, DeckEvent, DeckModel, View};
@@ -110,13 +112,19 @@ pub fn build_initial_model(
     };
     let mut control = read_control(ipc_dir).unwrap_or_default();
     control.cough_guard = prefs.cough_guard;
+    control.strict_gate = prefs.strict_gate;
+    control.voice_lock = prefs.voice_lock;
     control.model_slot = prefs.model_slot;
     control.audition_bypass = false;
+    let inv = probe_model_inventory(Some(app_dir));
+    let has_vp = read_voiceprint(ipc_dir).is_some();
     let mut model = DeckModel::new(view, lang, theme_pref, os_light, control, sys);
     model.settings.prefs = prefs;
     model.settings.available_mics = enumerate_input_mics();
-    model.settings.has_h4_models =
-        discover_models_dir_for_slot(MODEL_SLOT_H4_BETA, Some(app_dir)).is_some();
+    model.settings.has_h4_models = inv.has_h4;
+    model.settings.has_p47_c1 = inv.has_p47_c1;
+    model.settings.has_p47_b1 = inv.has_p47_b1;
+    model.settings.has_voiceprint = has_vp;
     let mut dictate = DictateManager::new(app_dir.to_path_buf());
     model.settings.dictate_state = map_dictate_status(dictate.status());
     apply_demo_flags(&mut model, args);
@@ -266,6 +274,12 @@ impl DeckShell {
                     mic.toggle_play_clean();
                 }
             }
+            DeckEffect::StartVoiceEnroll => {
+                if let Some(ref mic) = self.live_mic {
+                    mic.set_control(self.model.control);
+                    mic.start_enroll_voice();
+                }
+            }
             _ => {}
         }
     }
@@ -299,9 +313,25 @@ impl DeckShell {
                 &self.app_dir,
             )));
             let mics = enumerate_input_mics();
-            let has_h4 =
-                discover_models_dir_for_slot(MODEL_SLOT_H4_BETA, Some(&self.app_dir)).is_some();
-            self.dispatch(DeckEvent::AvailableMicsUpdated { mics, has_h4 });
+            let inv = probe_model_inventory(Some(&self.app_dir));
+            let has_vp = read_voiceprint(&self.ipc_dir).is_some();
+            self.dispatch(DeckEvent::AvailableMicsUpdated {
+                mics,
+                has_h4: inv.has_h4,
+                has_p47_c1: inv.has_p47_c1,
+                has_p47_b1: inv.has_p47_b1,
+                has_voiceprint: has_vp,
+            });
+        }
+        if let Some(out) = self
+            .live_mic
+            .as_ref()
+            .and_then(LiveMicMonitor::take_enroll_outcome)
+        {
+            self.dispatch(DeckEvent::VoiceEnrollFinished {
+                ok: out.ok,
+                voiced_hops: out.voiced_hops,
+            });
         }
         if !self.is_demo && self.poll_count.is_multiple_of(15) {
             let st = map_dictate_status(self.dictate.status());

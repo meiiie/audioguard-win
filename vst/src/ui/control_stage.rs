@@ -226,7 +226,8 @@ pub fn paint_acoustic_bay(
                 strip_r,
                 &m.meter,
                 active,
-                m.control.cough_guard,
+                m.control.cough_guard || m.control.strict_gate,
+                m.control.voice_lock && m.settings.has_voiceprint,
                 m.lang,
                 dpi,
                 pal,
@@ -237,7 +238,9 @@ pub fn paint_acoustic_bay(
 
 fn resolve_wave_mode(m: &DeckModel) -> WaveVisualMode {
     match m.audition {
-        AuditionUi::Recording { .. } => WaveVisualMode::ActiveBalanced,
+        AuditionUi::Recording { .. } | AuditionUi::EnrollingVoice { .. } => {
+            WaveVisualMode::ActiveBalanced
+        }
         AuditionUi::PlayingRaw { .. } => WaveVisualMode::Paused,
         AuditionUi::PlayingClean { .. } => WaveVisualMode::ActiveVoice,
         AuditionUi::Idle | AuditionUi::Ready { .. } => {
@@ -266,6 +269,7 @@ fn paint_neko_medallion(
     let aud_busy = matches!(
         m.audition,
         AuditionUi::Recording { .. }
+            | AuditionUi::EnrollingVoice { .. }
             | AuditionUi::PlayingRaw { .. }
             | AuditionUi::PlayingClean { .. }
     );
@@ -276,6 +280,7 @@ fn paint_neko_medallion(
     };
     let ring = match m.audition {
         AuditionUi::Recording { .. } => pal.danger_accent,
+        AuditionUi::EnrollingVoice { .. } => pal.accent_fill,
         AuditionUi::PlayingRaw { .. } => pal.warn_accent,
         AuditionUi::PlayingClean { .. } => pal.ok_accent,
         AuditionUi::Idle | AuditionUi::Ready { .. } => {
@@ -326,6 +331,25 @@ fn resolve_status_copy(
                 )
             };
             (str_t.audition_rec_title, pal.danger_ink, sub)
+        }
+        AuditionUi::EnrollingVoice { elapsed_s, max_s } => {
+            let title = if vi {
+                "Đang học giọng nói của bạn..."
+            } else {
+                "Enrolling your voice..."
+            };
+            let sub = if vi {
+                format!(
+                    "Chỉ lưu trong RAM · {:.1}s / {:.0}s · Nói một câu tự nhiên",
+                    elapsed_s, max_s
+                )
+            } else {
+                format!(
+                    "RAM only · {:.1}s / {:.0}s · Speak a natural sentence",
+                    elapsed_s, max_s
+                )
+            };
+            (title, pal.accent_fill, sub)
         }
         AuditionUi::Ready { duration_s, cut_db } => {
             if !m.has_engine {

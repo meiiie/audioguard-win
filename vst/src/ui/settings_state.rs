@@ -4,6 +4,7 @@
 
 use crate::domain::{
     AppPrefs, DictateEnginePref, DictateGesturePref, HotkeySlot, HotkeySpec, Lang,
+    MODEL_SLOT_H4_BETA, MODEL_SLOT_P47_B1, MODEL_SLOT_P47_C1, MODEL_SLOT_STOCK, ModelSlot,
 };
 
 use super::i18n::deck_strings;
@@ -32,6 +33,9 @@ pub struct SettingsModel {
     pub dictate_state: DictateUiState,
     pub available_mics: Vec<String>,
     pub has_h4_models: bool,
+    pub has_p47_c1: bool,
+    pub has_p47_b1: bool,
+    pub has_voiceprint: bool,
 }
 
 impl Default for SettingsModel {
@@ -43,11 +47,49 @@ impl Default for SettingsModel {
             dictate_state: DictateUiState::Stopped,
             available_mics: Vec::new(),
             has_h4_models: false,
+            has_p47_c1: false,
+            has_p47_b1: false,
+            has_voiceprint: false,
         }
     }
 }
 
 impl SettingsModel {
+    pub fn has_model_slot(&self, slot: u8) -> bool {
+        match slot {
+            MODEL_SLOT_STOCK => true,
+            MODEL_SLOT_H4_BETA => self.has_h4_models,
+            MODEL_SLOT_P47_C1 => self.has_p47_c1,
+            MODEL_SLOT_P47_B1 => self.has_p47_b1,
+            _ => false,
+        }
+    }
+
+    pub fn effective_slot(&self, requested: u8) -> ModelSlot {
+        if self.has_model_slot(requested) {
+            ModelSlot::from_u8(requested)
+        } else {
+            ModelSlot::Stock
+        }
+    }
+
+    pub fn next_installed_slot(&self, current: u8) -> Option<u8> {
+        let order = [
+            MODEL_SLOT_STOCK,
+            MODEL_SLOT_H4_BETA,
+            MODEL_SLOT_P47_C1,
+            MODEL_SLOT_P47_B1,
+        ];
+        let avail: Vec<u8> = order
+            .into_iter()
+            .filter(|&s| self.has_model_slot(s))
+            .collect();
+        if avail.len() <= 1 {
+            return None;
+        }
+        let pos = avail.iter().position(|&s| s == current).unwrap_or(0);
+        Some(avail[(pos + 1) % avail.len()])
+    }
     pub fn cycle_mic_device(&mut self) {
         if self.available_mics.is_empty() {
             self.prefs.mic_device.clear();
@@ -238,15 +280,69 @@ impl DeckModel {
                 effects.push(DeckEffect::SyncMicDevice);
                 effects.push(DeckEffect::RestartDictateIfRunning);
             }
+            BtnId::SetAutostart => {
+                self.settings.prefs.autostart = !self.settings.prefs.autostart;
+                effects.push(DeckEffect::PersistPrefs);
+                effects.push(DeckEffect::SyncAutostart);
+            }
+            _ => return self.apply_audio_settings_btn(btn, show_hud, effects),
+        }
+        true
+    }
+
+    fn apply_audio_settings_btn(
+        &mut self,
+        btn: BtnId,
+        show_hud: bool,
+        effects: &mut Vec<DeckEffect>,
+    ) -> bool {
+        match btn {
             BtnId::SetCoughGuard | BtnId::QuickCoughGuard => {
                 self.control.cough_guard = !self.control.cough_guard;
                 self.settings.prefs.cough_guard = self.control.cough_guard;
                 effects.push(DeckEffect::PersistPrefs);
                 self.commit_control(show_hud, effects);
             }
+            BtnId::SetStrictGate | BtnId::QuickStrictGate => {
+                self.control.strict_gate = !self.control.strict_gate;
+                if self.control.strict_gate {
+                    self.control.cough_guard = true;
+                    self.settings.prefs.cough_guard = true;
+                }
+                self.settings.prefs.strict_gate = self.control.strict_gate;
+                effects.push(DeckEffect::PersistPrefs);
+                self.commit_control(show_hud, effects);
+            }
+            BtnId::SetVoiceLock | BtnId::QuickVoiceLock => {
+                if !self.control.voice_lock && !self.settings.has_voiceprint {
+                    self.toast_ok = true;
+                    self.toast_text = if self.lang == Lang::Vi {
+                        "Chưa có mẫu giọng — đang thu 5 giây trong RAM, hãy nói bình thường..."
+                            .into()
+                    } else {
+                        "No voiceprint yet — recording 5 s in RAM, speak normally...".into()
+                    };
+                    self.toast_ttl = 7.0;
+                    effects.push(DeckEffect::StartVoiceEnroll);
+                } else {
+                    self.control.voice_lock = !self.control.voice_lock;
+                    self.settings.prefs.voice_lock = self.control.voice_lock;
+                    effects.push(DeckEffect::PersistPrefs);
+                    self.commit_control(show_hud, effects);
+                }
+            }
+            BtnId::EnrollVoice => {
+                self.toast_ok = true;
+                self.toast_text = if self.lang == Lang::Vi {
+                    "Đang học giọng nói 5 giây (chỉ trong RAM) — hãy nói liên tục...".into()
+                } else {
+                    "Enrolling voice for 5 s (RAM only) — speak steadily...".into()
+                };
+                self.toast_ttl = 7.0;
+                effects.push(DeckEffect::StartVoiceEnroll);
+            }
             BtnId::SetModelSlot => {
-                if self.settings.has_h4_models {
-                    let next = u8::from(self.control.model_slot == 0);
+                if let Some(next) = self.settings.next_installed_slot(self.control.model_slot) {
                     self.control.model_slot = next;
                     self.settings.prefs.model_slot = next;
                     effects.push(DeckEffect::PersistPrefs);
@@ -254,17 +350,12 @@ impl DeckModel {
                 } else {
                     self.toast_ok = false;
                     self.toast_text = if self.lang == Lang::Vi {
-                        "Chưa có gói trọng số H4 Beta trên máy này.".into()
+                        "Chưa có gói trọng số nâng cao (H4 / P47) trên máy này.".into()
                     } else {
-                        "H4 Beta weights folder (ll_h4) not found on this PC.".into()
+                        "No optional weights (H4 / P47) found on this PC.".into()
                     };
                     self.toast_ttl = 5.0;
                 }
-            }
-            BtnId::SetAutostart => {
-                self.settings.prefs.autostart = !self.settings.prefs.autostart;
-                effects.push(DeckEffect::PersistPrefs);
-                effects.push(DeckEffect::SyncAutostart);
             }
             _ => return false,
         }
@@ -312,6 +403,44 @@ impl DeckModel {
                 self.commit_control(show_hud, effects);
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn handle_voice_enroll_finished(
+        &mut self,
+        ok: bool,
+        voiced_hops: u32,
+        effects: &mut Vec<DeckEffect>,
+    ) {
+        let vi = self.lang == Lang::Vi;
+        if ok {
+            self.settings.has_voiceprint = true;
+            self.control.vp_seq = self.control.vp_seq.wrapping_add(1).max(1);
+            self.control.voice_lock = true;
+            self.settings.prefs.voice_lock = true;
+            self.toast_ok = true;
+            self.toast_text = if vi {
+                format!(
+                    "Đã khóa giọng bạn ({:.1}s thoại, RAM) · Chỉ giọng bạn đã bật!",
+                    voiced_hops as f32 * 0.01
+                )
+            } else {
+                format!(
+                    "Voice enrolled ({:.1}s voiced, RAM) · Voice Lock active!",
+                    voiced_hops as f32 * 0.01
+                )
+            };
+            self.toast_ttl = 6.0;
+            effects.push(DeckEffect::PersistPrefs);
+            self.commit_control(true, effects);
+        } else {
+            self.toast_ok = false;
+            self.toast_text = if vi {
+                "Không nghe rõ giọng nói trong 5 giây — hãy nói gần micro rồi thử lại.".into()
+            } else {
+                "Voice not loud enough in 5 s — speak near your mic and retry.".into()
+            };
+            self.toast_ttl = 6.0;
         }
     }
 }

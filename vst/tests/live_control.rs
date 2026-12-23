@@ -23,7 +23,10 @@ fn ipc_encode_decode_and_crc_rejects_corruption() {
         att_lim: 0.25,
         cough_guard: true,
         audition_bypass: true,
-        model_slot: 1,
+        strict_gate: true,
+        voice_lock: true,
+        model_slot: 2,
+        vp_seq: 7,
     };
     let mut bytes = st.encode();
     assert_eq!(LiveControlState::decode(&bytes), Some(st));
@@ -42,6 +45,8 @@ fn ipc_encode_decode_and_crc_rejects_corruption() {
         cough_active: true,
         limiter_active: true,
         gr_db_x4: 74,
+        voice_lock_active: true,
+        active_slot: 2,
     };
     let mut tb = tm.encode();
     let dec = LiveTelemetry::decode(&tb).expect("valid telemetry CRC32");

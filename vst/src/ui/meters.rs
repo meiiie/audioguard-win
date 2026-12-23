@@ -71,6 +71,7 @@ fn paint_status_micro_led(
     meter: &MeterBallistics,
     active: bool,
     cough_guard_on: bool,
+    voice_lock_on: bool,
     vi: bool,
     dpi: u32,
     pal: &Palette,
@@ -84,12 +85,26 @@ fn paint_status_micro_led(
             pal.danger_accent,
             pal.danger_soft,
         )
-    } else {
+    } else if meter.voice_lock_led > 0.05 {
+        (
+            if vi { "KHÓA" } else { "LCK" },
+            meter.voice_lock_led,
+            pal.wave_cobalt,
+            pal.accent_soft,
+        )
+    } else if meter.cough_led > 0.05 || !voice_lock_on {
         (
             if vi { "HO" } else { "CGH" },
             meter.cough_led,
             pal.warn_accent,
             pal.warn_fill,
+        )
+    } else {
+        (
+            if vi { "KHÓA" } else { "LCK" },
+            0.0,
+            pal.wave_cobalt,
+            pal.accent_soft,
         )
     };
     let lit = led_glow > 0.08;
@@ -108,8 +123,12 @@ fn paint_status_micro_led(
     );
     let dot_col = if lit {
         led_col
-    } else if cough_guard_on && active {
-        pal.ok_accent
+    } else if (cough_guard_on || voice_lock_on) && active {
+        if voice_lock_on {
+            pal.wave_cobalt
+        } else {
+            pal.ok_accent
+        }
     } else {
         pal.ink_muted
     };
@@ -145,6 +164,7 @@ pub fn paint_gr_instrument_strip(
     meter: &MeterBallistics,
     active: bool,
     cough_guard_on: bool,
+    voice_lock_on: bool,
     lang: Lang,
     dpi: u32,
     pal: &Palette,
@@ -165,7 +185,7 @@ pub fn paint_gr_instrument_strip(
         rect.bottom,
     );
     let led_r = RectI::new(
-        rect.right - pad_x - sc(44),
+        rect.right - pad_x - sc(48),
         rect.top + sc(3),
         rect.right - pad_x,
         rect.bottom - sc(3),
@@ -219,6 +239,7 @@ pub fn paint_gr_instrument_strip(
         meter,
         active,
         cough_guard_on,
+        voice_lock_on,
         lang == Lang::Vi,
         dpi,
         pal,

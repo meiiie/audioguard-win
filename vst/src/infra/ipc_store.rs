@@ -1,7 +1,7 @@
 //! Filesystem & background-thread cross-session IPC adapter (`C:\Users\Public\AudioGuard`).
 //!
-//! Bridges the pure `domain::ipc_codec` wire formats and lock-free `dsp::ProcessorBridge`
-//! with the Windows filesystem without introducing any I/O into the `domain` or `dsp` layers.
+//! Bridges the pure `domain::ipc_codec` & `domain::voiceprint` wire formats and lock-free
+//! `dsp::ProcessorBridge` with the Windows filesystem without introducing I/O into `domain`/`dsp`.
 
 #![forbid(unsafe_code)]
 
@@ -11,9 +11,11 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::domain::{LiveControlState, LiveTelemetry, MODEL_SLOT_H4_BETA, MODEL_SLOT_STOCK};
-use crate::dsp::{Dfn3Engine, ProcessorBridge, VstProcessor};
-use crate::infra::model_paths::{discover_models_dir, discover_models_dir_for_slot};
+use crate::domain::{
+    LiveControlState, LiveTelemetry, MODEL_SLOT_MAX, MODEL_SLOT_STOCK, VoiceprintBlob,
+};
+use crate::dsp::{ProcessorBridge, VstProcessor};
+use crate::infra::model_paths::load_backend_for_slot;
 
 pub fn default_ipc_dir() -> PathBuf {
     if let Ok(override_dir) = std::env::var("AUDIOGUARD_IPC_DIR")
@@ -35,6 +37,10 @@ pub fn control_file_path(dir: &Path) -> PathBuf {
 
 pub fn telemetry_file_path(dir: &Path) -> PathBuf {
     dir.join("live_telemetry.bin")
+}
+
+pub fn voiceprint_file_path(dir: &Path) -> PathBuf {
+    dir.join("voiceprint_vst.bin")
 }
 
 pub fn now_unix_ms() -> u64 {
@@ -65,21 +71,32 @@ pub fn write_telemetry(t: LiveTelemetry, dir: &Path) {
     }
 }
 
+pub fn read_voiceprint(dir: &Path) -> Option<VoiceprintBlob> {
+    let data = fs::read(voiceprint_file_path(dir)).ok()?;
+    VoiceprintBlob::decode(&data)
+}
+
+pub fn write_voiceprint(vp: &VoiceprintBlob, dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let target = voiceprint_file_path(dir);
+    fs::write(&target, vp.encode()).map_err(|e| format!("write {}: {e}", target.display()))
+}
+
 pub fn is_telemetry_fresh(t: LiveTelemetry) -> bool {
     t.is_fresh_at(now_unix_ms())
 }
 
-/// Builds a `VstProcessor` loaded with the persisted model slot & control state from disk.
+/// Builds a `VstProcessor` loaded with the persisted model slot, voiceprint & control state.
 pub fn build_default_vst_processor() -> VstProcessor {
     let ipc_dir = default_ipc_dir();
     let initial_ctrl = read_control(&ipc_dir);
+    let initial_vp = read_voiceprint(&ipc_dir);
     let wanted_slot = initial_ctrl.map_or(MODEL_SLOT_STOCK, |st| st.model_slot);
-    let dir = discover_models_dir_for_slot(wanted_slot, None).or_else(discover_models_dir);
-    let engine = dir.and_then(|d| Dfn3Engine::load(&d).ok());
-    VstProcessor::with_engine(engine, initial_ctrl)
+    let backend = load_backend_for_slot(wanted_slot, None);
+    VstProcessor::with_backend(backend, initial_ctrl, initial_vp)
 }
 
-/// Background IPC watcher thread for `VstProcessor` (model hot-swap + telemetry heartbeats).
+/// Background IPC watcher thread for `VstProcessor` (model + voiceprint hot-swap & telemetry).
 #[derive(Default)]
 pub struct VstIpcWatcher {
     bridge: Option<Arc<ProcessorBridge>>,
@@ -124,6 +141,7 @@ fn ipc_watcher_loop(shared: Arc<ProcessorBridge>, ipc_dir: PathBuf) {
     let initial_st = read_control(&ipc_dir);
     let mut last_seq = initial_st.map_or(0, |s| s.seq);
     let mut loaded_slot = initial_st.map_or(MODEL_SLOT_STOCK, |s| s.model_slot);
+    let mut loaded_vp_seq = initial_st.map_or(0, |s| s.vp_seq);
     let mut last_tick = shared.audio_tick();
     let mut telem_counter = 0u32;
 
@@ -134,16 +152,16 @@ fn ipc_watcher_loop(shared: Arc<ProcessorBridge>, ipc_dir: PathBuf) {
         {
             last_seq = st.seq;
             shared.apply_live_control(st);
-            let want_slot = st.model_slot.min(MODEL_SLOT_H4_BETA);
-            if want_slot != loaded_slot {
-                let dir =
-                    discover_models_dir_for_slot(want_slot, None).or_else(discover_models_dir);
-                if let Some(d) = dir
-                    && let Ok(new_eng) = Dfn3Engine::load(&d)
-                {
-                    shared.stage_hot_swap(new_eng);
-                    loaded_slot = want_slot;
-                }
+            let want_slot = st.model_slot.min(MODEL_SLOT_MAX);
+            if want_slot != loaded_slot
+                && let Some(new_backend) = load_backend_for_slot(want_slot, None)
+            {
+                loaded_slot = new_backend.slot();
+                shared.stage_hot_swap(new_backend);
+            }
+            if st.vp_seq != loaded_vp_seq {
+                loaded_vp_seq = st.vp_seq;
+                shared.stage_voiceprint(read_voiceprint(&ipc_dir));
             }
         }
         telem_counter = telem_counter.wrapping_add(1);
@@ -159,7 +177,7 @@ fn ipc_watcher_loop(shared: Arc<ProcessorBridge>, ipc_dir: PathBuf) {
 }
 
 /// RAII guard that temporarily sets `audition_bypass = true` in cross-session IPC while
-/// recording the raw A/B audition sample, and ALWAYS clears `audition_bypass = false` on drop.
+/// recording the raw A/B audition or 5 s voiceprint sample, and ALWAYS clears it on drop.
 pub struct AuditionBypassGuard {
     ipc_dir: PathBuf,
     active: bool,
@@ -174,7 +192,10 @@ impl AuditionBypassGuard {
         cur.mix = ctrl.mix;
         cur.att_lim = ctrl.att_lim;
         cur.cough_guard = ctrl.cough_guard;
+        cur.strict_gate = ctrl.strict_gate;
+        cur.voice_lock = ctrl.voice_lock;
         cur.model_slot = ctrl.model_slot;
+        cur.vp_seq = ctrl.vp_seq;
         cur.audition_bypass = true;
         cur.seq = cur.seq.wrapping_add(1).max(1);
         let ok = write_control(cur, ipc_dir).is_ok();
