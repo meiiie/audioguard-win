@@ -5,10 +5,12 @@
 //! (`ShellExecuteExW` `runas`) cleanly including user cancel (`ERROR_CANCELLED`),
 //! and returns localized real status messages for the in-app toast banner.
 
+use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr;
+use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, HWND};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
@@ -39,14 +41,20 @@ unsafe extern "system" {
     fn ShellExecuteExW(p_exec_info: *mut ShellExecuteInfoW) -> i32;
 }
 
-use crate::setup_crypto::{hex_encode, sha256_file};
+use crate::setup_core::ps_sq;
+use crate::setup_crypto::{encode_ps_utf16le_base64, hex_encode, sha256_file};
 use crate::ui::i18n::Lang;
 use crate::ui::state::SystemStatus;
 use crate::win_platform::{probe_system_status, wide};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const EQ_APO_DOWNLOAD_URL: &str =
+const EQ_APO_FALLBACK_URL: &str =
     "https://sourceforge.net/projects/equalizerapo/files/latest/download";
+const EQ_APO_VER: &str = "1.4.2";
+const EQ_APO_FILENAME: &str = "EqualizerAPO-x64-1.4.2.exe";
+const EQ_APO_DIRECT_URL: &str =
+    "https://downloads.sourceforge.net/project/equalizerapo/1.4.2/EqualizerAPO-x64-1.4.2.exe";
+const EQ_APO_SHA256: &str = "7403be7427bbe1936a40dded082829b6e217fc4f5990fee5cba501f0ae055afa";
 
 const MODEL_HASHES: [(&str, &str); 3] = [
     (
@@ -65,6 +73,7 @@ const MODEL_HASHES: [(&str, &str); 3] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupAction {
+    AutoSetupAll,
     VerifyOrInstallModels,
     DriverAction,
     ConnectFilter,
@@ -197,12 +206,274 @@ fn open_url_or_file(hwnd: HWND, target: &str) -> bool {
     (rc as isize) > 32
 }
 
+fn find_eqapo_selector_exe() -> Option<PathBuf> {
+    [
+        PathBuf::from(r"C:\Program Files\EqualizerAPO\DeviceSelector.exe"),
+        PathBuf::from(r"C:\Program Files\EqualizerAPO\Configurator.exe"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+fn verify_sha256_matches(path: &Path, expected_lower: &str) -> bool {
+    sha256_file(path)
+        .map(|d| hex_encode(&d) == expected_lower)
+        .unwrap_or(false)
+}
+
+fn set_progress(slot: &Arc<Mutex<Option<String>>>, msg: String) {
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(msg);
+    }
+}
+
+/// Locates an already-downloaded verified Equalizer APO 1.4.2 installer or downloads it silently
+/// via `curl.exe` with pinned SHA-256 verification (zero browser, zero SourceForge ad pages).
+pub fn ensure_eqapo_installer(
+    app_dir: &Path,
+    vi: bool,
+    progress: &Arc<Mutex<Option<String>>>,
+) -> Result<PathBuf, String> {
+    let cache_dir = app_dir.join("eqapo_cache");
+    let cached = cache_dir.join(EQ_APO_FILENAME);
+    if cached.is_file() && verify_sha256_matches(&cached, EQ_APO_SHA256) {
+        return Ok(cached);
+    }
+
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let dl = PathBuf::from(profile)
+            .join("Downloads")
+            .join(EQ_APO_FILENAME);
+        if dl.is_file() && verify_sha256_matches(&dl, EQ_APO_SHA256) {
+            return Ok(dl);
+        }
+    }
+
+    set_progress(
+        progress,
+        if vi {
+            format!("Đang tự tải Equalizer APO {EQ_APO_VER} (11.4 MB)...")
+        } else {
+            format!("Downloading Equalizer APO {EQ_APO_VER} (11.4 MB)...")
+        },
+    );
+    fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
+    let partial = cache_dir.join(format!("{EQ_APO_FILENAME}.partial"));
+    let _ = fs::remove_file(&partial);
+
+    let out = Command::new("curl.exe")
+        .args([
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--retry",
+            "2",
+            "--max-time",
+            "180",
+            "-A",
+            "AudioGuardSetup/0.1.0",
+            EQ_APO_DIRECT_URL,
+            "--output",
+        ])
+        .arg(&partial)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("curl.exe failed: {e}"))?;
+
+    if !out.status.success() {
+        let _ = fs::remove_file(&partial);
+        return Err(if vi {
+            "Không tải được Equalizer APO tự động. Đã mở trang dự phòng.".into()
+        } else {
+            "Could not auto-download Equalizer APO. Opened fallback page.".into()
+        });
+    }
+
+    set_progress(
+        progress,
+        if vi {
+            "Đang xác thực chữ ký SHA-256 Equalizer APO...".into()
+        } else {
+            "Verifying Equalizer APO SHA-256 checksum...".into()
+        },
+    );
+    if !verify_sha256_matches(&partial, EQ_APO_SHA256) {
+        let _ = fs::remove_file(&partial);
+        return Err(if vi {
+            "Tệp Equalizer APO sai chữ ký SHA-256 — đã hủy để đảm bảo an toàn.".into()
+        } else {
+            "Equalizer APO failed SHA-256 check — aborted for safety.".into()
+        });
+    }
+    let _ = fs::remove_file(&cached);
+    fs::rename(&partial, &cached).map_err(|e| format!("stage installer: {e}"))?;
+    Ok(cached)
+}
+
+/// One single UAC prompt installs Equalizer APO silently (`/S`) if missing, wires AudioGuard VST2
+/// into Equalizer APO (`Stage: capture`) + OBS (if present), and opens `DeviceSelector.exe` when
+/// freshly installed so the user only ticks their microphone once.
+fn run_auto_setup_all(
+    app_dir: &Path,
+    vi: bool,
+    progress: &Arc<Mutex<Option<String>>>,
+) -> ActionOutcome {
+    let sys_before = probe_system_status(app_dir);
+    let Some(script) = find_install_script(app_dir) else {
+        return ActionOutcome {
+            ok: false,
+            message: if vi {
+                "Thiếu install_vst.ps1. Hãy chạy lại AudioGuardSetup.exe.".into()
+            } else {
+                "Missing install_vst.ps1. Please re-run AudioGuardSetup.exe.".into()
+            },
+            sys: sys_before,
+        };
+    };
+
+    let eq_installer = if !sys_before.eq_apo_installed {
+        match ensure_eqapo_installer(app_dir, vi, progress) {
+            Ok(p) => Some(p),
+            Err(err) => {
+                let _ = open_url_or_file(ptr::null_mut(), EQ_APO_FALLBACK_URL);
+                return ActionOutcome {
+                    ok: false,
+                    message: err,
+                    sys: probe_system_status(app_dir),
+                };
+            }
+        }
+    } else {
+        None
+    };
+
+    let installed_eq_fresh = eq_installer.is_some();
+    set_progress(
+        progress,
+        if installed_eq_fresh {
+            if vi {
+                "Đang cài Equalizer APO & nối bộ lọc (xác nhận quyền quản trị 1 lần)...".into()
+            } else {
+                "Installing Equalizer APO & connecting filter (1 admin confirmation)...".into()
+            }
+        } else if vi {
+            "Đang nối bộ lọc AudioGuard vào micro (xác nhận quyền quản trị)...".into()
+        } else {
+            "Connecting AudioGuard filter to microphone (admin confirmation)...".into()
+        },
+    );
+
+    let src_dir = script.parent().unwrap_or(app_dir);
+    let obs_flag = if detect_obs_app_installed() {
+        "-InstallObs"
+    } else {
+        ""
+    };
+    let mut ps_steps = Vec::new();
+    if let Some(ref eq_exe) = eq_installer {
+        ps_steps.push(format!(
+            "$eq = Start-Process -FilePath '{}' -ArgumentList '/S' -Wait -PassThru\n\
+             if ($eq.ExitCode -ne 0) {{ exit $eq.ExitCode }}",
+            ps_sq(&eq_exe.to_string_lossy())
+        ));
+    }
+    ps_steps.push(format!(
+        "& '{}' -SourceDir '{}' -AppInstallDir '{}' -PreserveDeck -NoLaunch -SkipShortcut -SkipRegistry {}\n\
+         if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}",
+        ps_sq(&script.to_string_lossy()),
+        ps_sq(&src_dir.to_string_lossy()),
+        ps_sq(&app_dir.to_string_lossy()),
+        obs_flag
+    ));
+    if installed_eq_fresh {
+        ps_steps.push(
+            "$sel = 'C:\\Program Files\\EqualizerAPO\\DeviceSelector.exe'\n\
+             if (-not (Test-Path -LiteralPath $sel)) { $sel = 'C:\\Program Files\\EqualizerAPO\\Configurator.exe' }\n\
+             if (Test-Path -LiteralPath $sel) { Start-Process -FilePath $sel }"
+                .into(),
+        );
+    }
+
+    let encoded = encode_ps_utf16le_base64(&format!(
+        "$ErrorActionPreference='Stop'\n{}",
+        ps_steps.join("\n")
+    ));
+    let params =
+        format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}");
+
+    match run_elevated_and_wait(ptr::null_mut(), "powershell.exe", &params, SW_HIDE) {
+        ElevResult::Exited(0) => {
+            let sys_after = probe_system_status(app_dir);
+            let msg = if installed_eq_fresh && sys_after.eq_apo_connected {
+                if vi {
+                    "Đã tự cài & nối bộ lọc! Chỉ cần tích micro ở tab Capture devices vừa mở."
+                        .into()
+                } else {
+                    "Auto-installed & connected! Tick your mic in Capture devices that opened."
+                        .into()
+                }
+            } else if sys_after.eq_apo_connected {
+                if vi {
+                    "Đã kích hoạt bộ lọc AudioGuard cho micro vật lý!".into()
+                } else {
+                    "AudioGuard filter connected to your physical microphone!".into()
+                }
+            } else if sys_after.obs_connected {
+                if vi {
+                    "Đã kích hoạt bộ lọc cho OBS Studio!".into()
+                } else {
+                    "AudioGuard filter connected to OBS Studio!".into()
+                }
+            } else if vi {
+                "Đã chạy xong nhưng chưa thấy Equalizer APO trong Program Files.".into()
+            } else {
+                "Finished, but Equalizer APO was not detected in Program Files.".into()
+            };
+            ActionOutcome {
+                ok: sys_after.all_ready(),
+                message: msg,
+                sys: sys_after,
+            }
+        }
+        ElevResult::Cancelled => ActionOutcome {
+            ok: false,
+            message: if vi {
+                "Bạn đã hủy cấp quyền quản trị (UAC) — nhấn lại khi sẵn sàng.".into()
+            } else {
+                "Admin permission (UAC) cancelled — click again when ready.".into()
+            },
+            sys: probe_system_status(app_dir),
+        },
+        ElevResult::Exited(code) => ActionOutcome {
+            ok: false,
+            message: if vi {
+                format!("Tự động cài thất bại (mã {code}). Hãy thử đóng OBS rồi bấm lại.")
+            } else {
+                format!("Auto-setup failed (code {code}). Close OBS and try again.")
+            },
+            sys: probe_system_status(app_dir),
+        },
+        ElevResult::Failed(e) => ActionOutcome {
+            ok: false,
+            message: e,
+            sys: probe_system_status(app_dir),
+        },
+    }
+}
+
 /// Runs a requested Setup action synchronously (call from a background worker thread!).
-pub fn execute_setup_action(action: SetupAction, app_dir: &Path, lang: Lang) -> ActionOutcome {
+pub fn execute_setup_action(
+    action: SetupAction,
+    app_dir: &Path,
+    lang: Lang,
+    progress: &Arc<Mutex<Option<String>>>,
+) -> ActionOutcome {
     let vi = lang == Lang::Vi;
     let sys_before = probe_system_status(app_dir);
 
     match action {
+        SetupAction::AutoSetupAll => run_auto_setup_all(app_dir, vi, progress),
         SetupAction::VerifyOrInstallModels => {
             if let Some(dir) = find_local_models_dir(app_dir) {
                 match verify_models_sha256(&dir) {
@@ -300,30 +571,38 @@ pub fn execute_setup_action(action: SetupAction, app_dir: &Path, lang: Lang) -> 
         }
 
         SetupAction::DriverAction => {
-            let cfg = Path::new(r"C:\Program Files\EqualizerAPO\Configurator.exe");
-            if sys_before.eq_apo_installed && cfg.is_file() {
+            if sys_before.eq_apo_installed
+                && let Some(sel) = find_eqapo_selector_exe()
+            {
+                set_progress(
+                    progress,
+                    if vi {
+                        "Đang mở bảng chọn micro Equalizer APO...".into()
+                    } else {
+                        "Opening Equalizer APO Device Selector...".into()
+                    },
+                );
                 return match run_elevated_and_wait(
                     ptr::null_mut(),
-                    &cfg.to_string_lossy(),
+                    &sel.to_string_lossy(),
                     "",
                     SW_SHOW,
                 ) {
                     ElevResult::Exited(_) => ActionOutcome {
                         ok: true,
                         message: if vi {
-                            "Đã đóng Equalizer APO Configurator. Kiểm tra lại trạng thái bên dưới."
-                                .into()
+                            "Đã đóng bảng chọn micro Equalizer APO. Trạng thái đã cập nhật.".into()
                         } else {
-                            "Closed Equalizer APO Configurator. Status refreshed below.".into()
+                            "Closed Equalizer APO Device Selector. Status refreshed.".into()
                         },
                         sys: probe_system_status(app_dir),
                     },
                     ElevResult::Cancelled => ActionOutcome {
                         ok: false,
                         message: if vi {
-                            "Đã hủy mở Equalizer APO Configurator.".into()
+                            "Đã hủy mở Equalizer APO Device Selector.".into()
                         } else {
-                            "Cancelled launching Equalizer APO Configurator.".into()
+                            "Cancelled launching Equalizer APO Device Selector.".into()
                         },
                         sys: probe_system_status(app_dir),
                     },
@@ -335,118 +614,10 @@ pub fn execute_setup_action(action: SetupAction, app_dir: &Path, lang: Lang) -> 
                 };
             }
 
-            let opened = open_url_or_file(ptr::null_mut(), EQ_APO_DOWNLOAD_URL);
-            ActionOutcome {
-                ok: opened,
-                message: if opened {
-                    if vi {
-                        "Đã mở tải Equalizer APO — cài xong mục này sẽ tự xanh.".into()
-                    } else {
-                        "Opened Equalizer APO download — this step updates automatically.".into()
-                    }
-                } else if vi {
-                    "Không mở được trình duyệt. Truy cập sourceforge.net/projects/equalizerapo."
-                        .into()
-                } else {
-                    "Could not open browser. Visit sourceforge.net/projects/equalizerapo.".into()
-                },
-                sys: probe_system_status(app_dir),
-            }
+            run_auto_setup_all(app_dir, vi, progress)
         }
 
-        SetupAction::ConnectFilter => {
-            let obs_present = detect_obs_app_installed();
-            if !sys_before.eq_apo_installed && !obs_present {
-                return ActionOutcome {
-                    ok: false,
-                    message: if vi {
-                        "Cần cài Equalizer APO (nhấn 'Tải về' ở mục 2) trước khi kích hoạt.".into()
-                    } else {
-                        "Install Equalizer APO (step 2) first to enable system-wide filtering."
-                            .into()
-                    },
-                    sys: sys_before,
-                };
-            }
-
-            let Some(script) = find_install_script(app_dir) else {
-                return ActionOutcome {
-                    ok: false,
-                    message: if vi {
-                        "Thiếu install_vst.ps1. Chạy lại AudioGuardSetup.exe để khôi phục.".into()
-                    } else {
-                        "Missing install_vst.ps1. Re-run AudioGuardSetup.exe to repair.".into()
-                    },
-                    sys: sys_before,
-                };
-            };
-
-            let src_dir = script.parent().unwrap_or(app_dir);
-            let mode_flag = if sys_before.eq_apo_installed {
-                if obs_present { "-InstallObs" } else { "" }
-            } else {
-                "-ObsOnly"
-            };
-            let params = format!(
-                "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" -SourceDir \"{}\" -AppInstallDir \"{}\" -PreserveDeck -NoLaunch -SkipShortcut -SkipRegistry {}",
-                script.display(),
-                src_dir.display(),
-                app_dir.display(),
-                mode_flag
-            );
-
-            match run_elevated_and_wait(ptr::null_mut(), "powershell.exe", &params, SW_HIDE) {
-                ElevResult::Exited(0) => {
-                    let sys_after = probe_system_status(app_dir);
-                    let msg = if sys_after.eq_apo_connected {
-                        if vi {
-                            "Đã kích hoạt bộ lọc AudioGuard cho micro vật lý!".into()
-                        } else {
-                            "AudioGuard filter connected to your physical microphone!".into()
-                        }
-                    } else if sys_after.obs_connected {
-                        if vi {
-                            "Đã kích hoạt VST2 cho OBS Studio! Cài mục 2 để lọc toàn hệ thống."
-                                .into()
-                        } else {
-                            "OBS Studio VST2 enabled! Install step 2 for all Windows apps.".into()
-                        }
-                    } else if vi {
-                        "Đã chạy xong nhưng chưa phát hiện bộ lọc trong Program Files.".into()
-                    } else {
-                        "Completed, but filter DLL was not detected in Program Files.".into()
-                    };
-                    ActionOutcome {
-                        ok: sys_after.filter_connected(),
-                        message: msg,
-                        sys: sys_after,
-                    }
-                }
-                ElevResult::Cancelled => ActionOutcome {
-                    ok: false,
-                    message: if vi {
-                        "Đã hủy cấp quyền quản trị (UAC) — chưa ghi vào Program Files.".into()
-                    } else {
-                        "Administrator permission (UAC) cancelled.".into()
-                    },
-                    sys: probe_system_status(app_dir),
-                },
-                ElevResult::Exited(code) => ActionOutcome {
-                    ok: false,
-                    message: if vi {
-                        format!("Kích hoạt thất bại (mã {code}). Hãy thử đóng OBS rồi thử lại.")
-                    } else {
-                        format!("Activation failed (code {code}). Close OBS and retry.")
-                    },
-                    sys: probe_system_status(app_dir),
-                },
-                ElevResult::Failed(e) => ActionOutcome {
-                    ok: false,
-                    message: e,
-                    sys: probe_system_status(app_dir),
-                },
-            }
-        }
+        SetupAction::ConnectFilter => run_auto_setup_all(app_dir, vi, progress),
     }
 }
 
@@ -457,5 +628,15 @@ mod tests {
     #[test]
     fn verify_models_rejects_missing_dir_cleanly() {
         assert!(verify_models_sha256(Path::new("nonexistent_models_dir")).is_err());
+    }
+
+    #[test]
+    fn eqapo_sha256_pin_is_valid_hex_and_rejects_mismatch() {
+        assert_eq!(EQ_APO_SHA256.len(), 64);
+        assert!(EQ_APO_SHA256.chars().all(|c| c.is_ascii_hexdigit()));
+        let tmp = std::env::temp_dir().join("ag_test_bad_eqapo.bin");
+        fs::write(&tmp, b"not-the-real-installer").unwrap();
+        assert!(!verify_sha256_matches(&tmp, EQ_APO_SHA256));
+        let _ = fs::remove_file(&tmp);
     }
 }

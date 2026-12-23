@@ -2,10 +2,12 @@
 
 #![windows_subsystem = "windows"]
 
-use audioguard_vst::deck_bridge::{TrayController, sample_live_frame};
+use audioguard_vst::deck_bridge::{
+    ActionChannel, TrayController, apply_demo_flags, sample_live_frame,
+};
 use audioguard_vst::ipc::{LiveControlState, LiveTelemetry, default_ipc_dir};
 use audioguard_vst::live_mic::LiveMicMonitor;
-use audioguard_vst::setup_actions::{ActionOutcome, SetupAction, execute_setup_action};
+use audioguard_vst::setup_actions::SetupAction;
 use audioguard_vst::ui::color::ThemePref;
 use audioguard_vst::ui::deck_view::{
     BASE_H, BASE_W, HUD_H, HUD_W, HitTarget, paint_deck, scale_px,
@@ -24,8 +26,6 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -88,7 +88,7 @@ struct DeckShell {
     dib: RetainedDib,
     fonts: FontCache,
     live_mic: Option<LiveMicMonitor>,
-    action_out: Arc<Mutex<Option<ActionOutcome>>>,
+    actions: ActionChannel,
     tracking_leave: bool,
     reduced_motion: bool,
     demo_live: bool,
@@ -157,14 +157,33 @@ impl DeckShell {
                     unsafe { ShowWindow(self.main_hwnd, SW_HIDE) };
                 }
             }
+            DeckEffect::AutoSetupAll => {
+                self.actions.spawn(
+                    SetupAction::AutoSetupAll,
+                    self.app_dir.clone(),
+                    self.model.lang,
+                );
+            }
             DeckEffect::VerifyOrInstallModels => {
-                self.spawn_setup_action(SetupAction::VerifyOrInstallModels);
+                self.actions.spawn(
+                    SetupAction::VerifyOrInstallModels,
+                    self.app_dir.clone(),
+                    self.model.lang,
+                );
             }
             DeckEffect::DriverAction => {
-                self.spawn_setup_action(SetupAction::DriverAction);
+                self.actions.spawn(
+                    SetupAction::DriverAction,
+                    self.app_dir.clone(),
+                    self.model.lang,
+                );
             }
             DeckEffect::ConnectFilter => {
-                self.spawn_setup_action(SetupAction::ConnectFilter);
+                self.actions.spawn(
+                    SetupAction::ConnectFilter,
+                    self.app_dir.clone(),
+                    self.model.lang,
+                );
             }
             DeckEffect::ToggleMicAudition => {
                 if let Some(ref mic) = self.live_mic {
@@ -180,20 +199,6 @@ impl DeckShell {
         }
     }
 
-    fn spawn_setup_action(&self, action: SetupAction) {
-        let app_dir = self.app_dir.clone();
-        let lang = self.model.lang;
-        let slot = Arc::clone(&self.action_out);
-        let _ = thread::Builder::new()
-            .name("ag-action".into())
-            .spawn(move || {
-                let outcome = execute_setup_action(action, &app_dir, lang);
-                if let Ok(mut g) = slot.lock() {
-                    *g = Some(outcome);
-                }
-            });
-    }
-
     fn on_timer(&mut self) {
         self.poll_count = self.poll_count.wrapping_add(1);
         let now = Instant::now();
@@ -203,7 +208,10 @@ impl DeckShell {
             .clamp(0.004, 0.08);
         self.last_tick = now;
 
-        if let Some(out) = self.action_out.lock().ok().and_then(|mut g| g.take()) {
+        if let Some(msg) = self.actions.take_progress() {
+            self.dispatch(DeckEvent::ActionProgress(msg));
+        }
+        if let Some(out) = self.actions.take_outcome() {
             self.dispatch(DeckEvent::ActionFinished {
                 ok: out.ok,
                 message: out.message,
@@ -626,20 +634,9 @@ fn main() {
         }
     }
 
-    let mut control = LiveControlState::read_from(&ipc_dir).unwrap_or_default();
-    if args.iter().any(|a| a == "--demo-paused") {
-        control.enabled = false;
-        control.muted = false;
-    }
-    if args.iter().any(|a| a == "--demo-muted") {
-        control.muted = true;
-    }
+    let control = LiveControlState::read_from(&ipc_dir).unwrap_or_default();
     let mut model = DeckModel::new(view, lang, theme_pref, os_light, control, sys);
-    if args.iter().any(|a| a == "--demo-live") {
-        model.vst_live = true;
-        model.wave.voice_amp = 0.78;
-        model.wave.noise_amp = 0.42;
-    }
+    apply_demo_flags(&mut model, &args);
 
     let hinst = unsafe { GetModuleHandleW(ptr::null()) };
     let cls_w = wide(DECK_CLASS);
@@ -757,7 +754,7 @@ fn main() {
             dib: RetainedDib::default(),
             fonts: FontCache::new(dpi),
             live_mic,
-            action_out: Arc::new(Mutex::new(None)),
+            actions: ActionChannel::default(),
             tracking_leave: false,
             reduced_motion: query_reduced_motion(),
             demo_live: args.iter().any(|a| a == "--demo-live"),

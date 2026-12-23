@@ -7,7 +7,7 @@
 use crate::ipc::LiveControlState;
 
 use super::color::{Palette, ThemePref};
-use super::i18n::Lang;
+use super::i18n::{Lang, deck_strings};
 use super::physics::{
     EnvelopeFollower, RipplePool, SPRING_POINTER, SPRING_SMOOTH, SPRING_SNAPPY, Spring,
 };
@@ -36,6 +36,7 @@ pub enum BtnId {
     SetupRowModels,
     SetupRowDriver,
     SetupRowPlugin,
+    SetupAutoAll,
     SetupDone,
     // Control surface
     OpenSetup,
@@ -68,6 +69,7 @@ pub const SETUP_TAB_ORDER: &[BtnId] = &[
     BtnId::SetupRowModels,
     BtnId::SetupRowDriver,
     BtnId::SetupRowPlugin,
+    BtnId::SetupAutoAll,
     BtnId::SetupDone,
 ];
 
@@ -181,6 +183,7 @@ pub enum DeckEvent {
     SystemStatusUpdated(SystemStatus),
     MicNameUpdated(String),
     ActionStarted(BtnId),
+    ActionProgress(String),
     ActionFinished {
         ok: bool,
         message: String,
@@ -198,6 +201,7 @@ pub enum DeckEffect {
     ShowHud { sticky: bool },
     RefreshTray,
     HideToTray,
+    AutoSetupAll,
     VerifyOrInstallModels,
     DriverAction,
     ConnectFilter,
@@ -454,12 +458,20 @@ impl DeckModel {
                 self.action_busy = Some(btn);
                 redraw = true;
             }
+            DeckEvent::ActionProgress(msg) => {
+                if self.toast_text != msg {
+                    self.toast_ok = true;
+                    self.toast_text = msg;
+                    self.toast_ttl = 30.0;
+                    redraw = true;
+                }
+            }
             DeckEvent::ActionFinished { ok, message, sys } => {
                 self.action_busy = None;
                 self.sys = sys;
                 self.toast_ok = ok;
                 self.toast_text = message;
-                self.toast_ttl = 6.5;
+                self.toast_ttl = 10.0;
                 redraw = true;
             }
             DeckEvent::Tick(fr) => {
@@ -474,7 +486,7 @@ impl DeckModel {
                     self.audition = fr.audition;
                     redraw = true;
                 }
-                if self.toast_ttl > 0.0 {
+                if self.toast_ttl > 0.0 && self.action_busy.is_none() {
                     self.toast_ttl = (self.toast_ttl - dt).max(0.0);
                     if self.toast_ttl == 0.0 && !self.toast_text.is_empty() {
                         self.toast_text.clear();
@@ -561,6 +573,15 @@ impl DeckModel {
                 self.view = View::Control;
                 self.focus_btn = None;
                 effects.push(DeckEffect::MarkWelcomeDone);
+            }
+            BtnId::SetupAutoAll => {
+                if self.action_busy.is_none() {
+                    self.action_busy = Some(BtnId::SetupAutoAll);
+                    self.toast_ok = true;
+                    self.toast_text = deck_strings(self.lang).setup_auto_busy.into();
+                    self.toast_ttl = 30.0;
+                    effects.push(DeckEffect::AutoSetupAll);
+                }
             }
             BtnId::SetupRowModels => {
                 if self.action_busy.is_none() {
@@ -698,5 +719,53 @@ mod tests {
         let (redraw_leave, _) = m.handle(DeckEvent::PointerLeave);
         assert!(!m.pointer_in_window);
         let _ = redraw_leave;
+    }
+
+    #[test]
+    fn auto_setup_all_emits_effect_and_pins_progress_until_finished() {
+        let mut m = DeckModel::new(
+            View::Setup,
+            Lang::Vi,
+            ThemePref::Light,
+            true,
+            LiveControlState::default(),
+            SystemStatus {
+                models_ready: true,
+                eq_apo_installed: false,
+                eq_apo_connected: false,
+                obs_connected: false,
+            },
+        );
+        let (_, fx) = m.handle(DeckEvent::Click(BtnId::SetupAutoAll, 200.0, 460.0));
+        assert_eq!(m.action_busy, Some(BtnId::SetupAutoAll));
+        assert!(fx.contains(&DeckEffect::AutoSetupAll));
+        assert!(!m.toast_text.is_empty());
+
+        // Second click while busy is ignored (no duplicate UAC spawn).
+        let (_, fx_dup) = m.handle(DeckEvent::Click(BtnId::SetupAutoAll, 200.0, 460.0));
+        assert!(fx_dup.is_empty());
+
+        // Progress updates stay pinned across ticks while busy.
+        m.handle(DeckEvent::ActionProgress("Đang tải 11.4 MB...".into()));
+        m.handle(DeckEvent::Tick(LiveFrame {
+            dt: 40.0,
+            ..LiveFrame::default()
+        }));
+        assert_eq!(m.toast_text, "Đang tải 11.4 MB...");
+
+        // Completion clears busy state and updates system status.
+        m.handle(DeckEvent::ActionFinished {
+            ok: true,
+            message: "Hoàn tất!".into(),
+            sys: SystemStatus {
+                models_ready: true,
+                eq_apo_installed: true,
+                eq_apo_connected: true,
+                obs_connected: false,
+            },
+        });
+        assert_eq!(m.action_busy, None);
+        assert!(m.sys.all_ready());
+        assert!(m.toast_ok);
     }
 }

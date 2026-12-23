@@ -2,7 +2,10 @@
 //! live telemetry frame assembly (VST IPC vs local real-time microphone monitor)
 //! and Windows system-tray icon lifecycle.
 
+use std::path::PathBuf;
 use std::ptr;
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Shell::{
@@ -13,9 +16,77 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 use crate::ipc::LiveTelemetry;
 use crate::live_mic::{AuditionState, LiveMicMonitor};
-use crate::ui::i18n::deck_strings;
-use crate::ui::state::{AudioSource, AuditionUi, DeckModel, LiveFrame};
+use crate::setup_actions::{ActionOutcome, SetupAction, execute_setup_action};
+use crate::ui::i18n::{Lang, deck_strings};
+use crate::ui::state::{AudioSource, AuditionUi, BtnId, DeckModel, LiveFrame};
 use crate::win_platform::{create_status_icon, wide};
+
+/// Background setup action channel delivering live progress text + final outcome to the UI.
+#[derive(Default)]
+pub struct ActionChannel {
+    progress: Arc<Mutex<Option<String>>>,
+    outcome: Arc<Mutex<Option<ActionOutcome>>>,
+}
+
+impl ActionChannel {
+    pub fn spawn(&self, action: SetupAction, app_dir: PathBuf, lang: Lang) {
+        let prog = Arc::clone(&self.progress);
+        let out = Arc::clone(&self.outcome);
+        let _ = thread::Builder::new()
+            .name("ag-action".into())
+            .spawn(move || {
+                let res = execute_setup_action(action, &app_dir, lang, &prog);
+                if let Ok(mut g) = prog.lock() {
+                    *g = None;
+                }
+                if let Ok(mut g) = out.lock() {
+                    *g = Some(res);
+                }
+            });
+    }
+
+    pub fn take_progress(&self) -> Option<String> {
+        self.progress.lock().ok().and_then(|mut g| g.take())
+    }
+
+    pub fn take_outcome(&self) -> Option<ActionOutcome> {
+        self.outcome.lock().ok().and_then(|mut g| g.take())
+    }
+}
+
+/// Applies deterministic CLI preview flags (`--demo-*`) for visual QA screenshots.
+pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
+    if args.iter().any(|a| a == "--demo-paused") {
+        model.control.enabled = false;
+        model.control.muted = false;
+    }
+    if args.iter().any(|a| a == "--demo-muted") {
+        model.control.muted = true;
+    }
+    if args.iter().any(|a| a == "--demo-setup-fresh") {
+        model.sys.models_ready = true;
+        model.sys.eq_apo_installed = false;
+        model.sys.eq_apo_connected = false;
+        model.sys.obs_connected = false;
+    }
+    if args.iter().any(|a| a == "--demo-setup-busy") {
+        model.sys.models_ready = true;
+        model.sys.eq_apo_installed = false;
+        model.sys.eq_apo_connected = false;
+        model.action_busy = Some(BtnId::SetupAutoAll);
+        model.toast_ok = true;
+        model.toast_text = if model.lang == Lang::Vi {
+            "Đang tự tải Equalizer APO 1.4.2 (11.4 MB)...".into()
+        } else {
+            "Downloading Equalizer APO 1.4.2 (11.4 MB)...".into()
+        };
+    }
+    if args.iter().any(|a| a == "--demo-live") {
+        model.vst_live = true;
+        model.wave.voice_amp = 0.78;
+        model.wave.noise_amp = 0.42;
+    }
+}
 
 /// Assembles the next pure `LiveFrame` from either live VST IPC telemetry or the local mic monitor.
 #[allow(clippy::too_many_arguments)]

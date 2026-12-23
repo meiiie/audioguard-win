@@ -287,7 +287,7 @@ pub fn paint_setup(
 
     txt.draw_text(
         str_t.setup_title,
-        RectI::new(pad, sc(60), w - pad, sc(96)),
+        RectI::new(pad, sc(56), w - pad, sc(92)),
         TextStyle::DisplayLg,
         pal.ink_primary,
         TextAlign::Left,
@@ -295,7 +295,7 @@ pub fn paint_setup(
     );
     txt.draw_text(
         str_t.setup_sub,
-        RectI::new(pad, sc(102), w - pad, sc(146)),
+        RectI::new(pad, sc(96), w - pad, sc(140)),
         TextStyle::Body,
         pal.ink_secondary,
         TextAlign::Left,
@@ -353,8 +353,8 @@ pub fn paint_setup(
         ),
     ];
 
-    let mut y = sc(162);
-    let row_h = sc(84);
+    let mut y = sc(150);
+    let row_h = sc(82);
     for (id, icon, title, sub, ok, badge) in rows {
         let rr = RectI::new(pad, y, w - pad, y + row_h);
         hits.push(HitTarget { id, rect: rr });
@@ -391,7 +391,7 @@ pub fn paint_setup(
         surf.fill_circle(ic_cx, ic_cy, 15.0 * s, med_bg, 0.95);
         svg::draw_icon(surf, med_ic, ic_cx, ic_cy, 15.0 * s, 1.85 * s, med_fg, 0.96);
 
-        let busy = m.action_busy == Some(id);
+        let busy = m.action_busy == Some(id) || (m.action_busy == Some(BtnId::SetupAutoAll) && !ok);
         let badge_r = RectI::new(
             rr.right - sc(92),
             rr.top + sc(28),
@@ -419,9 +419,9 @@ pub fn paint_setup(
             title,
             RectI::new(
                 rr.left + sc(54),
-                rr.top + sc(16),
+                rr.top + sc(13),
                 badge_r.left - sc(8),
-                rr.top + sc(42),
+                rr.top + sc(38),
             ),
             TextStyle::Control,
             pal.ink_primary,
@@ -432,48 +432,65 @@ pub fn paint_setup(
             sub,
             RectI::new(
                 rr.left + sc(54),
-                rr.top + sc(44),
+                rr.top + sc(39),
                 badge_r.left - sc(8),
-                rr.bottom - sc(10),
+                rr.bottom - sc(6),
             ),
             TextStyle::Micro,
             pal.ink_secondary,
             TextAlign::Left,
             true,
         );
-        y += row_h + sc(12);
+        y += row_h + sc(11);
     }
 
-    let done_r = RectI::new(pad, sc(448), w - pad, sc(496));
-    hits.push(HitTarget {
-        id: BtnId::SetupDone,
-        rect: done_r,
-    });
-    let cta_col = if m.hover_btn == Some(BtnId::SetupDone) {
-        pal.accent_hover
+    let busy_any = m.action_busy.is_some();
+    let cta_r = RectI::new(pad, sc(436), w - pad, sc(482));
+    let cta_id = if m.sys.all_ready() {
+        BtnId::SetupDone
     } else {
-        pal.accent_fill
+        BtnId::SetupAutoAll
     };
-    surf.elevated_pill(done_r, 12.0 * s, cta_col, None, pal, 10.0 * s, s);
-    if m.focus_btn == Some(BtnId::SetupDone) {
-        draw_focus_ring(surf, done_r, 12.0 * s, s, pal);
+    hits.push(HitTarget {
+        id: cta_id,
+        rect: cta_r,
+    });
+    let (cta_col, cta_border, cta_elev) = if busy_any {
+        (pal.bg_hover, Some((pal.border_subtle, 0.95)), 0.0)
+    } else if m.hover_btn == Some(cta_id) {
+        (pal.accent_hover, None, 10.0 * s)
+    } else {
+        (pal.accent_fill, None, 10.0 * s)
+    };
+    surf.elevated_pill(cta_r, 12.0 * s, cta_col, cta_border, pal, cta_elev, s);
+    if m.focus_btn == Some(cta_id) {
+        draw_focus_ring(surf, cta_r, 12.0 * s, s, pal);
     }
+    let cta_lbl = if busy_any {
+        str_t.setup_auto_busy
+    } else if m.sys.all_ready() {
+        str_t.setup_done_ready
+    } else {
+        str_t.setup_auto_cta
+    };
     txt.draw_text(
-        if m.sys.all_ready() {
-            str_t.setup_done_ready
-        } else {
-            str_t.setup_done_later
-        },
-        done_r,
+        cta_lbl,
+        cta_r,
         TextStyle::Control,
-        pal.ink_on_accent,
+        if busy_any {
+            pal.ink_secondary
+        } else {
+            pal.ink_on_accent
+        },
         TextAlign::Center,
         false,
     );
 
     if !m.toast_text.is_empty() {
-        let toast_r = RectI::new(pad, sc(504), w - pad, sc(540));
-        let (tbg, tborder, tink) = if m.toast_ok {
+        let toast_r = RectI::new(pad, sc(494), w - pad, sc(536));
+        let (tbg, tborder, tink) = if busy_any {
+            (pal.accent_soft, pal.wave_cobalt, pal.ink_primary)
+        } else if m.toast_ok {
             (pal.ok_fill, pal.ok_accent, pal.ok_ink)
         } else {
             (pal.warn_fill, pal.warn_accent, pal.warn_ink)
@@ -484,23 +501,44 @@ pub fn paint_setup(
             Some((tbg, 0.96)),
             Some((tborder, 1.0 * s, 0.55)),
         );
-        let wrap_toast = m.toast_text.chars().count() > 52;
+        let wrap_toast = m.toast_text.chars().count() > 50;
         txt.draw_text(
             &m.toast_text,
             RectI::new(
                 toast_r.left + sc(10),
-                toast_r.top + if wrap_toast { sc(3) } else { 0 },
+                toast_r.top + if wrap_toast { sc(4) } else { 0 },
                 toast_r.right - sc(10),
-                toast_r.bottom - if wrap_toast { sc(3) } else { 0 },
+                toast_r.bottom - if wrap_toast { sc(4) } else { 0 },
             ),
             TextStyle::Micro,
             tink,
             TextAlign::Center,
             wrap_toast,
         );
+    } else if !m.sys.all_ready() {
+        let skip_r = RectI::new(w / 2 - sc(112), sc(494), w / 2 + sc(112), sc(524));
+        hits.push(HitTarget {
+            id: BtnId::SetupDone,
+            rect: skip_r,
+        });
+        if m.focus_btn == Some(BtnId::SetupDone) {
+            draw_focus_ring(surf, skip_r, 8.0 * s, s, pal);
+        }
+        txt.draw_text(
+            str_t.setup_done_later,
+            skip_r,
+            TextStyle::Body,
+            if m.hover_btn == Some(BtnId::SetupDone) {
+                pal.ink_primary
+            } else {
+                pal.ink_secondary
+            },
+            TextAlign::Center,
+            false,
+        );
     } else {
         let cx = w as f32 * 0.5;
-        let dot_y = sc(528) as f32;
+        let dot_y = sc(520) as f32;
         surf.fill_circle(cx - 9.0 * s, dot_y, 3.2 * s, pal.ink_muted, 0.45);
         surf.fill_circle(cx + 9.0 * s, dot_y, 3.8 * s, pal.ink_primary, 0.92);
     }
