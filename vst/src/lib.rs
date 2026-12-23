@@ -2,7 +2,11 @@ pub mod dfn3_ll;
 pub mod engine;
 pub mod ipc;
 pub mod onnx_pb;
+pub mod setup_core;
+pub mod setup_crypto;
+pub mod ui;
 pub mod vst2;
+pub mod win_platform;
 
 #[cfg(test)]
 mod tests {
@@ -26,7 +30,6 @@ mod tests {
         let mut proc = VstProcessor::with_models_dir(Path::new("nonexistent_dir"))
             .err()
             .map(|_| VstProcessor::default());
-        // Construct an explicit model-less instance via pass-through test
         if let Some(ref mut p) = proc {
             p.set_param(PARAM_ENABLED, 0.0);
             let inp = [0.25f32; 128];
@@ -57,9 +60,8 @@ mod tests {
             ref_out.extend_from_slice(&y);
         }
 
-        // Verify exact bit-level invariance on 480-sample blocks (0 FIFO delay)
         let mut proc = VstProcessor::with_models_dir(&ll_dir).unwrap();
-        proc.set_param(PARAM_MODE, 0.0); // Speech
+        proc.set_param(PARAM_MODE, 0.0);
         proc.set_param(PARAM_MIX, 1.0);
         proc.set_param(PARAM_ATTEN_LIM, 1.0);
         proc.set_block_size(480);
@@ -75,7 +77,6 @@ mod tests {
             let mut out_l = [0.0f32; HOP];
             let mut out_r = [0.0f32; HOP];
             let zeros = [0.0f32; HOP];
-            // Mono mic on ch0 with zeros on ch1 must NOT lose -6 dB!
             proc.process_stereo(&inp, Some(&zeros), &mut out_l, Some(&mut out_r), false);
             for i in 0..HOP {
                 assert_eq!(out_l[i], out_r[i]);
@@ -84,7 +85,6 @@ mod tests {
         }
         assert!(max_diff < 1e-6, "480-sample VST path diverged: {max_diff}");
 
-        // Verify arbitrary non-multiple block sizes (128, 256, 441, 512) + 44.1 kHz + all 3 modes
         for &bs in &[128usize, 256, 441, 512, 1024] {
             for &mode_val in &[0.0f32, 0.5, 1.0] {
                 proc.set_sample_rate(48_000.0);
@@ -106,7 +106,6 @@ mod tests {
             }
         }
 
-        // Verify 44.1 kHz resample fallback produces finite non-silent signal
         proc.set_sample_rate(44_100.0);
         proc.set_block_size(256);
         proc.set_param(PARAM_MODE, 0.5);

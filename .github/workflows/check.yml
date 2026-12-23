@@ -38,6 +38,14 @@ jobs:
         shell: pwsh
         working-directory: vst
         run: |
+          foreach ($rs in Get-ChildItem src -Filter '*.rs' -Recurse) {
+            $txt = Get-Content -LiteralPath $rs.FullName -Raw
+            $lines = $txt.Split("`n").Count
+            if ($rs.Name -ne 'dfn3_ll.rs' -and $lines -gt 800) { throw "Module size limit (>800 lines) exceeded: $($rs.FullName) ($lines lines)" }
+            if ($rs.FullName.Contains('src\ui\') -and $txt -match 'std::(fs|net|process|thread|env|io|time::Instant)|\bunsafe\b') {
+              throw "Pure UI determinism violation in: $($rs.FullName)"
+            }
+          }
           cargo fmt --all -- --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --all-targets --locked

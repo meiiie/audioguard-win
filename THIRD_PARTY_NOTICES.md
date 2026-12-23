@@ -11,6 +11,8 @@ Tài liệu này liệt kê các thư viện và mô hình mà AudioGuard-Win d�
 | ONNX Runtime | Chạy mô hình ONNX | MIT |
 | tract-onnx 0.23.11 | Chạy mô hình ONNX (Rust) | MIT hoặc Apache-2.0 |
 | clap, serde, windows-sys | CLI, cấu hình, Win32 | MIT hoặc Apache-2.0 |
+| Lucide Icons (path SVG 24×24 nhúng trong `vst/src/ui/svg.rs`) | Biểu tượng giao diện vector | ISC |
+| SiriWave iOS9 envelope math (tham khảo toán học đường bao trong `vst/src/ui/wave.rs`) | Mô hình hóa sóng thể tích | MIT |
 
 ## Mô hình (tải về khi cài, không đóng gói sẵn)
 

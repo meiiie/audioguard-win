@@ -1,0 +1,471 @@
+//! Pure onboarding views (Welcome & Guided Setup Checklist) + shared utility header.
+
+use super::color::{Palette, Rgb};
+use super::deck_view::{HitTarget, TextAlign, TextSink, TextStyle, draw_focus_ring, scale_px};
+use super::i18n::deck_strings;
+use super::state::{BtnId, DeckModel};
+use super::surface::{RectI, Surface};
+use super::svg::{self, Icon};
+use super::wave::{OrbMood, draw_aura_orb};
+
+/// Top utility pill cluster (`VI/EN` + `Sun/Moon`) shared quietly across all views.
+pub fn paint_utility_header(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    w: i32,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale_px(v, dpi);
+    let top = sc(14);
+    let bh = sc(28);
+    let r_pad = sc(20);
+
+    let theme_r = RectI::new(w - r_pad - sc(30), top, w - r_pad, top + bh);
+    let lang_r = RectI::new(
+        theme_r.left - sc(6) - sc(36),
+        top,
+        theme_r.left - sc(6),
+        top + bh,
+    );
+
+    hits.push(HitTarget {
+        id: BtnId::ToggleLang,
+        rect: lang_r,
+    });
+    hits.push(HitTarget {
+        id: BtnId::ToggleTheme,
+        rect: theme_r,
+    });
+
+    for (id, rect) in [(BtnId::ToggleLang, lang_r), (BtnId::ToggleTheme, theme_r)] {
+        let hovered = m.hover_btn == Some(id);
+        let fill = if hovered {
+            Some((pal.bg_hover, 0.95))
+        } else {
+            Some((pal.bg_track, 0.65))
+        };
+        surf.round_rect(
+            rect,
+            8.0 * s,
+            fill,
+            Some((
+                pal.border_subtle,
+                1.0 * s,
+                if hovered { 0.95 } else { 0.65 },
+            )),
+        );
+        if m.focus_btn == Some(id) {
+            draw_focus_ring(surf, rect, 8.0 * s, s, pal);
+        }
+    }
+
+    txt.draw_text(
+        m.lang.code(),
+        lang_r,
+        TextStyle::MicroBold,
+        if m.hover_btn == Some(BtnId::ToggleLang) {
+            pal.ink_primary
+        } else {
+            pal.ink_secondary
+        },
+        TextAlign::Center,
+        false,
+    );
+
+    let icon = if m.is_light() { Icon::Moon } else { Icon::Sun };
+    svg::draw_icon(
+        surf,
+        icon,
+        (theme_r.left + theme_r.right) as f32 * 0.5,
+        (theme_r.top + theme_r.bottom) as f32 * 0.5,
+        14.5 * s,
+        1.65 * s,
+        if m.hover_btn == Some(BtnId::ToggleTheme) {
+            pal.ink_primary
+        } else {
+            pal.ink_secondary
+        },
+        0.94,
+    );
+}
+
+pub fn paint_welcome(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let w = surf.w;
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale_px(v, dpi);
+    let pad = sc(30);
+    let str_t = deck_strings(m.lang);
+
+    paint_utility_header(m, surf, txt, hits, w, dpi, pal);
+
+    let cx = w as f32 * 0.5;
+    let cy = sc(168) as f32;
+    draw_aura_orb(
+        surf,
+        cx,
+        cy,
+        72.0 * s,
+        s,
+        m.orb_phase,
+        0.52,
+        OrbMood::Acoustic,
+        Some(Icon::Mic),
+        pal,
+    );
+
+    let press_dy = if m.pressed_btn == Some(BtnId::WelcomeStart) {
+        (m.press_spring.value * 1.5 * s).round() as i32
+    } else {
+        0
+    };
+    let cta_r = RectI::new(pad, sc(404) + press_dy, w - pad, sc(452) + press_dy);
+    hits.push(HitTarget {
+        id: BtnId::WelcomeStart,
+        rect: cta_r,
+    });
+    let cta_col = if m.hover_btn == Some(BtnId::WelcomeStart) {
+        pal.accent_hover
+    } else {
+        pal.accent_fill
+    };
+    surf.elevated_pill(cta_r, 12.0 * s, cta_col, None, pal, 10.0 * s, s);
+    if m.hover_btn == Some(BtnId::WelcomeStart) && m.pointer_in_window {
+        surf.pointer_spotlight(
+            cta_r,
+            12.0 * s,
+            m.pointer_x.value * s,
+            m.pointer_y.value * s,
+            78.0 * s,
+            Rgb(255, 255, 255),
+            0.16,
+        );
+    }
+    if m.focus_btn == Some(BtnId::WelcomeStart) {
+        draw_focus_ring(surf, cta_r, 12.0 * s, s, pal);
+    }
+
+    let skip_r = RectI::new(w / 2 - sc(98), sc(468), w / 2 + sc(98), sc(498));
+    hits.push(HitTarget {
+        id: BtnId::WelcomeSkip,
+        rect: skip_r,
+    });
+    if m.focus_btn == Some(BtnId::WelcomeSkip) {
+        draw_focus_ring(surf, skip_r, 8.0 * s, s, pal);
+    }
+
+    let dot_y = sc(528) as f32;
+    let d1 = cx - 9.0 * s;
+    let d2 = cx + 9.0 * s;
+    surf.fill_circle(d1, dot_y, 3.8 * s, pal.ink_primary, 0.92);
+    surf.fill_circle(d2, dot_y, 3.2 * s, pal.ink_muted, 0.45);
+    hits.push(HitTarget {
+        id: BtnId::DotWelcome,
+        rect: RectI::new(
+            (d1 - 8.0 * s) as i32,
+            (dot_y - 8.0 * s) as i32,
+            (d1 + 8.0 * s) as i32,
+            (dot_y + 8.0 * s) as i32,
+        ),
+    });
+    hits.push(HitTarget {
+        id: BtnId::DotSetup,
+        rect: RectI::new(
+            (d2 - 8.0 * s) as i32,
+            (dot_y - 8.0 * s) as i32,
+            (d2 + 8.0 * s) as i32,
+            (dot_y + 8.0 * s) as i32,
+        ),
+    });
+
+    txt.draw_text(
+        str_t.welcome_title,
+        RectI::new(pad, sc(274), w - pad, sc(318)),
+        TextStyle::DisplayLg,
+        pal.ink_primary,
+        TextAlign::Center,
+        false,
+    );
+    txt.draw_text(
+        str_t.welcome_body,
+        RectI::new(pad + sc(4), sc(324), w - pad - sc(4), sc(388)),
+        TextStyle::Body,
+        pal.ink_secondary,
+        TextAlign::Center,
+        true,
+    );
+    txt.draw_text(
+        str_t.welcome_cta,
+        cta_r,
+        TextStyle::Control,
+        pal.ink_on_accent,
+        TextAlign::Center,
+        false,
+    );
+    txt.draw_text(
+        str_t.welcome_skip,
+        skip_r,
+        TextStyle::Body,
+        if m.hover_btn == Some(BtnId::WelcomeSkip) {
+            pal.ink_primary
+        } else {
+            pal.ink_secondary
+        },
+        TextAlign::Center,
+        false,
+    );
+}
+
+pub fn paint_setup(
+    m: &DeckModel,
+    surf: &mut Surface<'_>,
+    txt: &mut dyn TextSink,
+    hits: &mut Vec<HitTarget>,
+    dpi: u32,
+    pal: &Palette,
+) {
+    let w = surf.w;
+    let s = dpi as f32 / 96.0;
+    let sc = |v: i32| scale_px(v, dpi);
+    let pad = sc(24);
+    let str_t = deck_strings(m.lang);
+
+    paint_utility_header(m, surf, txt, hits, w, dpi, pal);
+
+    let back_r = RectI::new(pad - sc(4), sc(14), pad + sc(84), sc(42));
+    hits.push(HitTarget {
+        id: BtnId::SetupBack,
+        rect: back_r,
+    });
+    if m.hover_btn == Some(BtnId::SetupBack) {
+        surf.round_rect(back_r, 8.0 * s, Some((pal.bg_hover, 0.9)), None);
+    }
+    if m.focus_btn == Some(BtnId::SetupBack) {
+        draw_focus_ring(surf, back_r, 8.0 * s, s, pal);
+    }
+    svg::draw_icon(
+        surf,
+        Icon::ChevronLeft,
+        back_r.left as f32 + 12.0 * s,
+        (back_r.top + back_r.bottom) as f32 * 0.5,
+        14.0 * s,
+        1.7 * s,
+        pal.ink_secondary,
+        0.92,
+    );
+    txt.draw_text(
+        str_t.back,
+        RectI::new(
+            back_r.left + sc(22),
+            back_r.top,
+            back_r.right,
+            back_r.bottom,
+        ),
+        TextStyle::Body,
+        if m.hover_btn == Some(BtnId::SetupBack) {
+            pal.ink_primary
+        } else {
+            pal.ink_secondary
+        },
+        TextAlign::Left,
+        false,
+    );
+
+    txt.draw_text(
+        str_t.setup_title,
+        RectI::new(pad, sc(60), w - pad, sc(96)),
+        TextStyle::DisplayLg,
+        pal.ink_primary,
+        TextAlign::Left,
+        false,
+    );
+    txt.draw_text(
+        str_t.setup_sub,
+        RectI::new(pad, sc(102), w - pad, sc(146)),
+        TextStyle::Body,
+        pal.ink_secondary,
+        TextAlign::Left,
+        true,
+    );
+
+    let (plug_sub, plug_badge) = if m.sys.eq_apo_connected {
+        (str_t.row_plugin_ok, str_t.badge_connected)
+    } else if m.sys.obs_connected {
+        (str_t.row_plugin_obs, str_t.badge_obs_ready)
+    } else {
+        (str_t.row_plugin_need, str_t.badge_connect)
+    };
+
+    let rows = [
+        (
+            BtnId::SetupRowModels,
+            Icon::Sparkles,
+            str_t.row_model_title,
+            if m.sys.models_ready {
+                str_t.row_model_ok
+            } else {
+                str_t.row_model_need
+            },
+            m.sys.models_ready,
+            if m.sys.models_ready {
+                str_t.badge_ready
+            } else {
+                str_t.badge_install
+            },
+        ),
+        (
+            BtnId::SetupRowDriver,
+            Icon::Sliders,
+            str_t.row_driver_title,
+            if m.sys.eq_apo_installed {
+                str_t.row_driver_ok
+            } else {
+                str_t.row_driver_need
+            },
+            m.sys.eq_apo_installed,
+            if m.sys.eq_apo_installed {
+                str_t.badge_ready
+            } else {
+                str_t.badge_download
+            },
+        ),
+        (
+            BtnId::SetupRowPlugin,
+            Icon::ShieldCheck,
+            str_t.row_plugin_title,
+            plug_sub,
+            m.sys.filter_connected(),
+            plug_badge,
+        ),
+    ];
+
+    let mut y = sc(162);
+    let row_h = sc(84);
+    for (id, icon, title, sub, ok, badge) in rows {
+        let rr = RectI::new(pad, y, w - pad, y + row_h);
+        hits.push(HitTarget { id, rect: rr });
+        let hov = m.hover_btn == Some(id);
+        let bg = if hov { pal.bg_hover } else { pal.bg_surface };
+        let bcol = if hov {
+            pal.border_strong
+        } else {
+            pal.border_subtle
+        };
+        surf.elevated_pill(rr, 14.0 * s, bg, Some((bcol, 0.9)), pal, 6.0 * s, s);
+        if hov && m.pointer_in_window {
+            surf.pointer_spotlight(
+                rr,
+                14.0 * s,
+                m.pointer_x.value * s,
+                m.pointer_y.value * s,
+                84.0 * s,
+                pal.wave_cobalt,
+                0.10,
+            );
+        }
+        if m.focus_btn == Some(id) {
+            draw_focus_ring(surf, rr, 14.0 * s, s, pal);
+        }
+
+        let ic_cx = rr.left as f32 + 28.0 * s;
+        let ic_cy = (rr.top + rr.bottom) as f32 * 0.5;
+        let (med_bg, med_fg, med_ic) = if ok {
+            (pal.ok_fill, pal.ok_ink, Icon::Check)
+        } else {
+            (pal.accent_soft, pal.wave_cobalt, icon)
+        };
+        surf.fill_circle(ic_cx, ic_cy, 15.0 * s, med_bg, 0.95);
+        svg::draw_icon(surf, med_ic, ic_cx, ic_cy, 15.0 * s, 1.85 * s, med_fg, 0.96);
+
+        let badge_r = RectI::new(
+            rr.right - sc(92),
+            rr.top + sc(28),
+            rr.right - sc(14),
+            rr.bottom - sc(28),
+        );
+        let (bbg, bfg) = if ok {
+            (pal.ok_fill, pal.ok_ink)
+        } else {
+            (pal.accent_soft, pal.wave_cobalt)
+        };
+        surf.round_rect(badge_r, 12.0 * s, Some((bbg, 0.95)), None);
+        txt.draw_text(
+            badge,
+            badge_r,
+            TextStyle::MicroBold,
+            bfg,
+            TextAlign::Center,
+            false,
+        );
+
+        txt.draw_text(
+            title,
+            RectI::new(
+                rr.left + sc(54),
+                rr.top + sc(16),
+                badge_r.left - sc(8),
+                rr.top + sc(42),
+            ),
+            TextStyle::Control,
+            pal.ink_primary,
+            TextAlign::Left,
+            false,
+        );
+        txt.draw_text(
+            sub,
+            RectI::new(
+                rr.left + sc(54),
+                rr.top + sc(44),
+                badge_r.left - sc(8),
+                rr.bottom - sc(10),
+            ),
+            TextStyle::Micro,
+            pal.ink_secondary,
+            TextAlign::Left,
+            true,
+        );
+        y += row_h + sc(12);
+    }
+
+    let done_r = RectI::new(pad, sc(448), w - pad, sc(496));
+    hits.push(HitTarget {
+        id: BtnId::SetupDone,
+        rect: done_r,
+    });
+    let cta_col = if m.hover_btn == Some(BtnId::SetupDone) {
+        pal.accent_hover
+    } else {
+        pal.accent_fill
+    };
+    surf.elevated_pill(done_r, 12.0 * s, cta_col, None, pal, 10.0 * s, s);
+    if m.focus_btn == Some(BtnId::SetupDone) {
+        draw_focus_ring(surf, done_r, 12.0 * s, s, pal);
+    }
+    txt.draw_text(
+        if m.sys.all_ready() {
+            str_t.setup_done_ready
+        } else {
+            str_t.setup_done_later
+        },
+        done_r,
+        TextStyle::Control,
+        pal.ink_on_accent,
+        TextAlign::Center,
+        false,
+    );
+
+    let cx = w as f32 * 0.5;
+    let dot_y = sc(528) as f32;
+    surf.fill_circle(cx - 9.0 * s, dot_y, 3.2 * s, pal.ink_muted, 0.45);
+    surf.fill_circle(cx + 9.0 * s, dot_y, 3.8 * s, pal.ink_primary, 0.92);
+}

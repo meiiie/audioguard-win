@@ -1,0 +1,17 @@
+//! Pure, deterministic, zero-I/O UI domain modules for AudioGuard Desktop & Setup.
+//!
+//! Enforces `#![forbid(unsafe_code)]` and zero OS/filesystem/clock dependencies so every
+//! color transition, spring step, SVG icon rasterization, acoustic waveform frame, and
+//! state transition is 100% deterministic and unit-testable.
+
+#![forbid(unsafe_code)]
+
+pub mod color;
+pub mod deck_onboarding;
+pub mod deck_view;
+pub mod i18n;
+pub mod physics;
+pub mod state;
+pub mod surface;
+pub mod svg;
+pub mod wave;

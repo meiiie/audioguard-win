@@ -11,13 +11,23 @@ $outDir = Join-Path $root 'dist/vst'
 
 Push-Location $vstDir
 try {
+    # Deterministic-codebase architectural guardrails (mirrors root tools/verify.ps1)
+    foreach ($rs in Get-ChildItem (Join-Path $vstDir 'src') -Filter '*.rs' -Recurse) {
+        $txt = Get-Content -LiteralPath $rs.FullName -Raw
+        $lines = $txt.Split("`n").Count
+        if ($rs.Name -ne 'dfn3_ll.rs' -and $lines -gt 800) { throw "Module size limit (>800 lines) exceeded: $($rs.FullName) ($lines lines)" }
+        if ($rs.FullName.Contains('src\ui\') -and $txt -match 'std::(fs|net|process|thread|env|io|time::Instant)|\bunsafe\b') {
+            throw "Pure UI determinism violation (I/O, wall-clock, or unsafe) in: $($rs.FullName)"
+        }
+    }
+
     cargo fmt --all -- --check
     if ($LASTEXITCODE -ne 0) { throw "vst cargo fmt failed" }
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --all-targets --locked -- -D warnings
     if ($LASTEXITCODE -ne 0) { throw "vst cargo clippy failed" }
-    cargo test --release --all-targets
+    cargo test --release --all-targets --locked
     if ($LASTEXITCODE -ne 0) { throw "vst cargo test failed" }
-    cargo build --release
+    cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw "vst cargo build --release failed" }
 
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
