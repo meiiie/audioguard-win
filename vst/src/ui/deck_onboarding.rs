@@ -331,14 +331,18 @@ pub fn paint_setup(
             BtnId::SetupRowDriver,
             Icon::Sliders,
             str_t.row_driver_title,
-            if m.sys.eq_apo_installed {
+            if m.sys.eq_apo_installed && m.sys.eq_apo_mic_hooked {
                 str_t.row_driver_ok
+            } else if m.sys.eq_apo_installed {
+                str_t.row_driver_need_mic
             } else {
                 str_t.row_driver_need
             },
-            m.sys.eq_apo_installed,
-            if m.sys.eq_apo_installed {
+            m.sys.eq_apo_installed && m.sys.eq_apo_mic_hooked,
+            if m.sys.eq_apo_installed && m.sys.eq_apo_mic_hooked {
                 str_t.badge_configure
+            } else if m.sys.eq_apo_installed {
+                str_t.badge_hook_mic
             } else {
                 str_t.badge_download
             },
@@ -348,7 +352,7 @@ pub fn paint_setup(
             Icon::ShieldCheck,
             str_t.row_plugin_title,
             plug_sub,
-            m.sys.filter_connected(),
+            m.sys.eq_apo_connected || m.sys.obs_connected,
             plug_badge,
         ),
     ];

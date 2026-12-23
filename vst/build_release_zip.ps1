@@ -36,7 +36,7 @@ foreach ($bin in 'audioguard_vst.dll', 'audioguard_deck.exe') {
 }
 
 # Installer / uninstaller scripts & docs
-foreach ($f in 'Install-AudioGuard-VST.cmd', 'Uninstall-AudioGuard-VST.cmd', 'install_vst.ps1', 'uninstall_vst.ps1', 'README.md') {
+foreach ($f in 'Install-AudioGuard-VST.cmd', 'Uninstall-AudioGuard-VST.cmd', 'install_vst.ps1', 'auto_eqapo_mic.ps1', 'uninstall_vst.ps1', 'README.md') {
     Copy-Item -LiteralPath (Join-Path $vstSrc $f) -Destination (Join-Path $stageDir $f) -Force
 }
 

@@ -13,9 +13,11 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, HWND};
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW};
+
+const WAIT_TIMEOUT_RC: u32 = 0x0000_0102;
 
 #[repr(C)]
 struct ShellExecuteInfoW {
@@ -128,15 +130,23 @@ pub fn find_local_models_dir(app_dir: &Path) -> Option<PathBuf> {
     })
 }
 
-fn find_install_script(app_dir: &Path) -> Option<PathBuf> {
-    let mut candidates = vec![app_dir.join("install_vst.ps1")];
+fn find_script_file(app_dir: &Path, filename: &str) -> Option<PathBuf> {
+    let mut candidates = vec![app_dir.join(filename)];
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join("install_vst.ps1"));
-        candidates.push(dir.join(r"..\..\vst\install_vst.ps1"));
+        candidates.push(dir.join(filename));
+        candidates.push(dir.join(r"..\..\vst").join(filename));
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_install_script(app_dir: &Path) -> Option<PathBuf> {
+    find_script_file(app_dir, "install_vst.ps1")
+}
+
+fn find_auto_mic_script(app_dir: &Path) -> Option<PathBuf> {
+    find_script_file(app_dir, "auto_eqapo_mic.ps1")
 }
 
 fn verify_models_sha256(dir: &Path) -> Result<(), String> {
@@ -157,7 +167,14 @@ enum ElevResult {
     Failed(String),
 }
 
-fn run_elevated_and_wait(hwnd: HWND, file: &str, params: &str, show: i32) -> ElevResult {
+fn run_elevated_and_wait(
+    hwnd: HWND,
+    file: &str,
+    params: &str,
+    show: i32,
+    progress_file: Option<&Path>,
+    progress: Option<&Arc<Mutex<Option<String>>>>,
+) -> ElevResult {
     let verb_w = wide("runas");
     let file_w = wide(file);
     let params_w = wide(params);
@@ -181,8 +198,23 @@ fn run_elevated_and_wait(hwnd: HWND, file: &str, params: &str, show: i32) -> Ele
     if sei.h_process.is_null() {
         return ElevResult::Exited(0);
     }
+    let mut last_msg = String::new();
     unsafe {
-        WaitForSingleObject(sei.h_process, INFINITE);
+        loop {
+            let wait_rc = WaitForSingleObject(sei.h_process, 200);
+            if let (Some(pf), Some(slot)) = (progress_file, progress)
+                && let Ok(txt) = fs::read_to_string(pf)
+            {
+                let trimmed = txt.trim();
+                if !trimmed.is_empty() && trimmed != last_msg {
+                    last_msg = trimmed.to_string();
+                    set_progress(slot, last_msg.clone());
+                }
+            }
+            if wait_rc != WAIT_TIMEOUT_RC {
+                break;
+            }
+        }
         let mut code: u32 = 1;
         GetExitCodeProcess(sei.h_process, &mut code);
         CloseHandle(sei.h_process);
@@ -349,13 +381,20 @@ fn run_auto_setup_all(
     };
 
     let installed_eq_fresh = eq_installer.is_some();
+    let need_mic_hook = installed_eq_fresh || !sys_before.eq_apo_mic_hooked;
     set_progress(
         progress,
         if installed_eq_fresh {
             if vi {
-                "Đang cài Equalizer APO & nối bộ lọc (xác nhận quyền quản trị 1 lần)...".into()
+                "Đang cài Equalizer APO, tự gắn micro & nối bộ lọc (xác nhận UAC 1 lần)...".into()
             } else {
-                "Installing Equalizer APO & connecting filter (1 admin confirmation)...".into()
+                "Installing Equalizer APO, auto-hooking mic & filter (1 admin prompt)...".into()
+            }
+        } else if need_mic_hook {
+            if vi {
+                "Đang tự gắn micro mặc định & nối bộ lọc AudioGuard (xác nhận UAC 1 lần)...".into()
+            } else {
+                "Auto-hooking default mic & connecting AudioGuard filter (1 admin prompt)...".into()
             }
         } else if vi {
             "Đang nối bộ lọc AudioGuard vào micro (xác nhận quyền quản trị)...".into()
@@ -370,14 +409,62 @@ fn run_auto_setup_all(
     } else {
         ""
     };
+    let lang_arg = if vi { "vi" } else { "en" };
+    let prog_file = app_dir.join("auto_setup.progress");
+    let _ = fs::create_dir_all(app_dir);
+    let _ = fs::remove_file(&prog_file);
+    let auto_mic = find_auto_mic_script(app_dir);
+    let write_stage = |msg: &str| {
+        format!(
+            "[System.IO.File]::WriteAllText('{}', '{}', (New-Object System.Text.UTF8Encoding($false)))",
+            ps_sq(&prog_file.to_string_lossy()),
+            ps_sq(msg)
+        )
+    };
+
     let mut ps_steps = Vec::new();
     if let Some(ref eq_exe) = eq_installer {
+        // EqualizerAPO /S spawns DeviceSelector.exe /i synchronously; drive it via UIA while running.
         ps_steps.push(format!(
-            "$eq = Start-Process -FilePath '{}' -ArgumentList '/S' -Wait -PassThru\n\
-             if ($eq.ExitCode -ne 0) {{ exit $eq.ExitCode }}",
+            "$eq = Start-Process -FilePath '{}' -ArgumentList '/S' -PassThru",
             ps_sq(&eq_exe.to_string_lossy())
         ));
+        if let Some(ref auto_ps) = auto_mic {
+            ps_steps.push(format!(
+                "& '{}' -WaitForInstallerPid $eq.Id -ProgressFile '{}' -Lang '{}'",
+                ps_sq(&auto_ps.to_string_lossy()),
+                ps_sq(&prog_file.to_string_lossy()),
+                lang_arg
+            ));
+        }
+        ps_steps.push("$eq.WaitForExit()\nif ($eq.ExitCode -ne 0) { exit $eq.ExitCode }".into());
+    } else if need_mic_hook {
+        let sel_expr = "$sel = 'C:\\Program Files\\EqualizerAPO\\DeviceSelector.exe'\n\
+                        if (-not (Test-Path -LiteralPath $sel)) { $sel = 'C:\\Program Files\\EqualizerAPO\\Configurator.exe' }";
+        if let Some(ref auto_ps) = auto_mic {
+            ps_steps.push(format!(
+                "{sel_expr}\n\
+                 if (Test-Path -LiteralPath $sel) {{\n\
+                   $ds = Start-Process -FilePath $sel -PassThru\n\
+                   & '{}' -DeviceSelectorPid $ds.Id -ProgressFile '{}' -Lang '{}'\n\
+                   $ds.WaitForExit()\n\
+                 }}",
+                ps_sq(&auto_ps.to_string_lossy()),
+                ps_sq(&prog_file.to_string_lossy()),
+                lang_arg
+            ));
+        } else {
+            ps_steps.push(format!(
+                "{sel_expr}\nif (Test-Path -LiteralPath $sel) {{ Start-Process -FilePath $sel -Wait }}"
+            ));
+        }
     }
+
+    ps_steps.push(write_stage(if vi {
+        "Đang nối bộ lọc AudioGuard vào luồng thu âm micro..."
+    } else {
+        "Connecting AudioGuard VST2 filter to microphone capture stage..."
+    }));
     ps_steps.push(format!(
         "& '{}' -SourceDir '{}' -AppInstallDir '{}' -PreserveDeck -NoLaunch -SkipShortcut -SkipRegistry {}\n\
          if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}",
@@ -386,14 +473,6 @@ fn run_auto_setup_all(
         ps_sq(&app_dir.to_string_lossy()),
         obs_flag
     ));
-    if installed_eq_fresh {
-        ps_steps.push(
-            "$sel = 'C:\\Program Files\\EqualizerAPO\\DeviceSelector.exe'\n\
-             if (-not (Test-Path -LiteralPath $sel)) { $sel = 'C:\\Program Files\\EqualizerAPO\\Configurator.exe' }\n\
-             if (Test-Path -LiteralPath $sel) { Start-Process -FilePath $sel }"
-                .into(),
-        );
-    }
 
     let encoded = encode_ps_utf16le_base64(&format!(
         "$ErrorActionPreference='Stop'\n{}",
@@ -402,22 +481,32 @@ fn run_auto_setup_all(
     let params =
         format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}");
 
-    match run_elevated_and_wait(ptr::null_mut(), "powershell.exe", &params, SW_HIDE) {
+    let elev_res = run_elevated_and_wait(
+        ptr::null_mut(),
+        "powershell.exe",
+        &params,
+        SW_HIDE,
+        Some(&prog_file),
+        Some(progress),
+    );
+    let _ = fs::remove_file(&prog_file);
+
+    match elev_res {
         ElevResult::Exited(0) => {
             let sys_after = probe_system_status(app_dir);
-            let msg = if installed_eq_fresh && sys_after.eq_apo_connected {
+            let msg = if sys_after.eq_apo_mic_hooked && sys_after.eq_apo_connected {
                 if vi {
-                    "Đã tự cài & nối bộ lọc! Chỉ cần tích micro ở tab Capture devices vừa mở."
+                    "Hoàn tất! Đã tự cài Equalizer APO, gắn micro mặc định & bật bộ lọc AudioGuard!"
                         .into()
                 } else {
-                    "Auto-installed & connected! Tick your mic in Capture devices that opened."
-                        .into()
+                    "Done! Equalizer APO installed, default mic hooked & AudioGuard active!".into()
                 }
-            } else if sys_after.eq_apo_connected {
+            } else if sys_after.eq_apo_connected && !sys_after.eq_apo_mic_hooked {
                 if vi {
-                    "Đã kích hoạt bộ lọc AudioGuard cho micro vật lý!".into()
+                    "Đã nối bộ lọc nhưng chưa có micro nào được tích — nhấn 'Tự gắn' ở mục 2."
+                        .into()
                 } else {
-                    "AudioGuard filter connected to your physical microphone!".into()
+                    "Filter installed, but no mic was ticked — click 'Auto-hook' on row 2.".into()
                 }
             } else if sys_after.obs_connected {
                 if vi {
@@ -572,6 +661,7 @@ pub fn execute_setup_action(
 
         SetupAction::DriverAction => {
             if sys_before.eq_apo_installed
+                && sys_before.eq_apo_mic_hooked
                 && let Some(sel) = find_eqapo_selector_exe()
             {
                 set_progress(
@@ -587,6 +677,8 @@ pub fn execute_setup_action(
                     &sel.to_string_lossy(),
                     "",
                     SW_SHOW,
+                    None,
+                    None,
                 ) {
                     ElevResult::Exited(_) => ActionOutcome {
                         ok: true,

@@ -216,7 +216,7 @@ foreach ($m in $ModelHashes.Keys) {
         Copy-Item -LiteralPath $srcM -Destination $dstM -Force
     }
 }
-foreach ($extra in 'install_vst.ps1', 'Install-AudioGuard-VST.cmd', 'uninstall_vst.ps1', 'Uninstall-AudioGuard-VST.cmd', 'README.md', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md') {
+foreach ($extra in 'install_vst.ps1', 'auto_eqapo_mic.ps1', 'Install-AudioGuard-VST.cmd', 'uninstall_vst.ps1', 'Uninstall-AudioGuard-VST.cmd', 'README.md', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md') {
     $srcExtra = Join-Path $SourceDir $extra
     if (-not (Test-Path -LiteralPath $srcExtra)) {
         $srcExtra = Join-Path $binDir $extra

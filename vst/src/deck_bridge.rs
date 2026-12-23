@@ -66,19 +66,28 @@ pub fn apply_demo_flags(model: &mut DeckModel, args: &[String]) {
     if args.iter().any(|a| a == "--demo-setup-fresh") {
         model.sys.models_ready = true;
         model.sys.eq_apo_installed = false;
+        model.sys.eq_apo_mic_hooked = false;
+        model.sys.eq_apo_connected = false;
+        model.sys.obs_connected = false;
+    }
+    if args.iter().any(|a| a == "--demo-setup-need-mic") {
+        model.sys.models_ready = true;
+        model.sys.eq_apo_installed = true;
+        model.sys.eq_apo_mic_hooked = false;
         model.sys.eq_apo_connected = false;
         model.sys.obs_connected = false;
     }
     if args.iter().any(|a| a == "--demo-setup-busy") {
         model.sys.models_ready = true;
-        model.sys.eq_apo_installed = false;
+        model.sys.eq_apo_installed = true;
+        model.sys.eq_apo_mic_hooked = false;
         model.sys.eq_apo_connected = false;
         model.action_busy = Some(BtnId::SetupAutoAll);
         model.toast_ok = true;
         model.toast_text = if model.lang == Lang::Vi {
-            "Đang tự tải Equalizer APO 1.4.2 (11.4 MB)...".into()
+            "Đang tự động chọn micro mặc định (Microphone Array)...".into()
         } else {
-            "Downloading Equalizer APO 1.4.2 (11.4 MB)...".into()
+            "Auto-selecting default microphone (Microphone Array)...".into()
         };
     }
     if args.iter().any(|a| a == "--demo-live") {
@@ -267,5 +276,87 @@ impl TrayController {
             unsafe { DestroyIcon(self.tray_icon) };
             self.tray_icon = ptr::null_mut();
         }
+    }
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegOpenKeyExW(
+        hkey: isize,
+        subkey: *const u16,
+        options: u32,
+        sam: u32,
+        result: *mut isize,
+    ) -> i32;
+    fn RegEnumKeyExW(
+        hkey: isize,
+        index: u32,
+        name: *mut u16,
+        name_len: *mut u32,
+        reserved: *mut u32,
+        class: *mut u16,
+        class_len: *mut u32,
+        last_write: *mut std::ffi::c_void,
+    ) -> i32;
+    fn RegCloseKey(hkey: isize) -> i32;
+}
+
+const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as isize;
+const KEY_READ_64: u32 = 0x0002_0119;
+
+fn reg_open_hklm_ro(subkey: &str) -> Option<isize> {
+    let w = wide(subkey);
+    let mut h: isize = 0;
+    let rc = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, w.as_ptr(), 0, KEY_READ_64, &mut h) };
+    (rc == 0).then_some(h)
+}
+
+/// Returns `true` iff at least one Windows Capture (microphone) endpoint GUID is registered
+/// under `HKLM\SOFTWARE\EqualizerAPO\Child APOs` (pure read-only HKLM query, zero Admin).
+pub fn has_eqapo_capture_hook() -> bool {
+    let Some(h_child) = reg_open_hklm_ro(r"SOFTWARE\EqualizerAPO\Child APOs") else {
+        return false;
+    };
+    let mut hooked = false;
+    let mut idx = 0u32;
+    let mut name_buf = [0u16; 128];
+    loop {
+        let mut len = name_buf.len() as u32;
+        let rc = unsafe {
+            RegEnumKeyExW(
+                h_child,
+                idx,
+                name_buf.as_mut_ptr(),
+                &mut len,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            break;
+        }
+        let guid = String::from_utf16_lossy(&name_buf[..len as usize]);
+        let cap_sub =
+            format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\{guid}");
+        if let Some(h_cap) = reg_open_hklm_ro(&cap_sub) {
+            unsafe { RegCloseKey(h_cap) };
+            hooked = true;
+            break;
+        }
+        idx += 1;
+    }
+    unsafe { RegCloseKey(h_child) };
+    hooked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eqapo_capture_hook_probe_is_safe_without_admin() {
+        let _ = has_eqapo_capture_hook();
     }
 }

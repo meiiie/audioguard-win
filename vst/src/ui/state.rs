@@ -94,13 +94,14 @@ pub const CONTROL_TAB_ORDER: &[BtnId] = &[
 pub struct SystemStatus {
     pub models_ready: bool,
     pub eq_apo_installed: bool,
+    pub eq_apo_mic_hooked: bool,
     pub eq_apo_connected: bool,
     pub obs_connected: bool,
 }
 
 impl SystemStatus {
     pub const fn filter_connected(self) -> bool {
-        self.eq_apo_connected || self.obs_connected
+        (self.eq_apo_connected && self.eq_apo_mic_hooked) || self.obs_connected
     }
 
     pub const fn all_ready(self) -> bool {
@@ -732,6 +733,7 @@ mod tests {
             SystemStatus {
                 models_ready: true,
                 eq_apo_installed: false,
+                eq_apo_mic_hooked: false,
                 eq_apo_connected: false,
                 obs_connected: false,
             },
@@ -760,6 +762,7 @@ mod tests {
             sys: SystemStatus {
                 models_ready: true,
                 eq_apo_installed: true,
+                eq_apo_mic_hooked: true,
                 eq_apo_connected: true,
                 obs_connected: false,
             },

@@ -43,6 +43,7 @@
       <Component Id="ScriptsAndDocs" Guid="91D0F7C4-8B12-4A4E-B853-2D401A7E1004">
         <RegistryValue Root="HKCU" Key="Software\TheWiiiLab\AudioGuard" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
         <File Id="InstallPs1" Source="$(var.StageDir)\install_vst.ps1" />
+        <File Id="AutoEqApoMicPs1" Source="$(var.StageDir)\auto_eqapo_mic.ps1" />
         <File Id="UninstallPs1" Source="$(var.StageDir)\uninstall_vst.ps1" />
         <File Id="InstallCmd" Source="$(var.StageDir)\Install-AudioGuard-VST.cmd" />
         <File Id="UninstallCmd" Source="$(var.StageDir)\Uninstall-AudioGuard-VST.cmd" />

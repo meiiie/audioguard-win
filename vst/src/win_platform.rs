@@ -211,6 +211,7 @@ fn has_ll_models(dir: &Path) -> bool {
 pub fn probe_system_status(app_dir: &Path) -> SystemStatus {
     let eq = Path::new(r"C:\Program Files\EqualizerAPO");
     let eq_apo_installed = eq.is_dir();
+    let eq_apo_mic_hooked = eq_apo_installed && crate::deck_bridge::has_eqapo_capture_hook();
     let eq_apo_connected = eq.join("VSTPlugins").join("audioguard_vst.dll").is_file()
         && eq.join("config").join("audioguard.txt").is_file();
     let obs_connected = Path::new(r"C:\Program Files\VSTPlugins\audioguard_vst.dll").is_file();
@@ -227,6 +228,7 @@ pub fn probe_system_status(app_dir: &Path) -> SystemStatus {
     SystemStatus {
         models_ready,
         eq_apo_installed,
+        eq_apo_mic_hooked,
         eq_apo_connected,
         obs_connected,
     }
