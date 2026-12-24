@@ -158,6 +158,11 @@ def main():
         )
         require(path.stat().st_size < 500_000, f"File exceeds 500 KB limit: {name} ({path.stat().st_size} bytes)")
 
+        if name == "vst/src/dsp/micro_sed_weights.bin":
+            raw = path.read_bytes()
+            require(raw[:4] == b"AGMS" and len(raw) == 26_704, f"Unexpected MicroSED binary header/size: {name}")
+            continue
+
         text = path.read_text(encoding="utf-8")
         require("\0" not in text, f"Null byte found in {name}")
         require(
