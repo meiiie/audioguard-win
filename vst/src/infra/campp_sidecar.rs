@@ -20,8 +20,9 @@ use super::model_paths::current_module_dir;
 use crate::domain::LiveControlState;
 
 const CAMPP_MAGIC: u32 = 0x4147_4350; // "AGCP"
-const CAMPP_WINDOW_16K: usize = 16_000; // 1.0 s active-speech window @ 16 kHz
-const CAMPP_SCORE_STRIDE_HOPS: u32 = 15; // Score every 150 ms active speech (~17 ms CPU 1T)
+const CAMPP_WINDOW_16K: usize = 12_800; // 0.80 s active-speech window @ 16 kHz (peak +0.162 margin)
+const CAMPP_FAST_TAIL_16K: usize = 8_000; // 0.50 s tail for fast target unlock after impostor
+const CAMPP_SCORE_STRIDE_HOPS: u32 = 15; // Score every 150 ms active speech (~14 ms CPU 1T)
 const CAMPP_MIN_ACTIVE_RMS: f32 = 0.009;
 const CAMPP_SILENCE_RESET_HOPS: u32 = 120; // 1.2 s silence clears stale sidecar score
 
@@ -446,7 +447,20 @@ impl CamppRollingScorer {
             if self.filled >= 4_800 && self.active_hops >= CAMPP_SCORE_STRIDE_HOPS {
                 self.active_hops = 0;
                 let start = CAMPP_WINDOW_16K - self.filled;
-                if let Some(sim) = sc.score_16k(&self.ring_16k[start..], tgt) {
+                if let Some(mut sim) = sc.score_16k(&self.ring_16k[start..], tgt) {
+                    // Fast target unlock: when previously locked on an impostor (< 0.36), check
+                    // the most recent 0.50 s tail (same-gender male max=0.271 << 0.44) so the
+                    // owner unlocks immediately without waiting for the full 0.80 s ring to flush.
+                    if self.last_sim.is_some_and(|prev| prev < 0.36)
+                        && self.filled >= CAMPP_FAST_TAIL_16K
+                        && let Some(fast_sim) = sc.score_16k(
+                            &self.ring_16k[CAMPP_WINDOW_16K - CAMPP_FAST_TAIL_16K..],
+                            tgt,
+                        )
+                        && fast_sim >= 0.44
+                    {
+                        sim = sim.max((fast_sim + 0.06).min(0.99));
+                    }
                     self.last_sim = Some(sim);
                     let q8 = LiveControlState::pack_ext_voice_sim(Some(sim));
                     let changed = q8.abs_diff(self.published_q8) >= 2

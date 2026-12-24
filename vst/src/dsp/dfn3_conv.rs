@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 
 use super::kernels::{
-    C64, G3H, G3H_HALF, H512, deconv_dw1x3_pw64_relu, df_convp_add, dw2x3_pw64_relu, gemv1_half,
-    grouped_linear, pack_half_1536x512, pack_half_bias, pw64_relu, relu, transpose_64x64,
+    C64, G3H, G3H_HALF, H512, deconv_dw1x3_pw64_relu, df_convp_add, dw2x3_pw64_relu,
+    gemv1_half_f16, grouped_linear, pack_half_1536x512_f16, pack_half_bias, pw64_relu, relu,
+    transpose_64x64,
 };
 use super::onnx_pb::take_vec;
 
@@ -15,10 +16,10 @@ pub const DF_BINS: usize = 96;
 pub const DF_TAPS: usize = 5;
 
 pub struct PackedGru512 {
-    w_lo: Vec<f32>,
-    w_hi: Vec<f32>,
-    r_lo: Vec<f32>,
-    r_hi: Vec<f32>,
+    w_lo: Vec<u16>,
+    w_hi: Vec<u16>,
+    r_lo: Vec<u16>,
+    r_hi: Vec<u16>,
     bw_lo: [f32; G3H_HALF],
     bw_hi: [f32; G3H_HALF],
     br_lo: [f32; G3H_HALF],
@@ -36,10 +37,10 @@ impl PackedGru512 {
         let r = take_vec(map, rn, G3H * H512)?;
         let b = take_vec(map, bn, 2 * G3H)?;
         Ok(Self {
-            w_lo: pack_half_1536x512(&w, 0),
-            w_hi: pack_half_1536x512(&w, 1),
-            r_lo: pack_half_1536x512(&r, 0),
-            r_hi: pack_half_1536x512(&r, 1),
+            w_lo: pack_half_1536x512_f16(&w, 0),
+            w_hi: pack_half_1536x512_f16(&w, 1),
+            r_lo: pack_half_1536x512_f16(&r, 0),
+            r_hi: pack_half_1536x512_f16(&r, 1),
             bw_lo: pack_half_bias(&b[..G3H], 0),
             bw_hi: pack_half_bias(&b[..G3H], 1),
             br_lo: pack_half_bias(&b[G3H..2 * G3H], 0),
@@ -53,7 +54,7 @@ impl PackedGru512 {
         half: usize,
         x: &[f32; H512],
         out: &mut [f32; G3H_HALF],
-        use_avx2: bool,
+        use_f16c: bool,
     ) {
         let (mat, bias) = match (is_rec, half) {
             (false, 0) => (&self.w_lo, &self.bw_lo),
@@ -61,12 +62,13 @@ impl PackedGru512 {
             (true, 0) => (&self.r_lo, &self.br_lo),
             (true, _) => (&self.r_hi, &self.br_hi),
         };
-        gemv1_half(mat, x, bias, out, use_avx2);
+        gemv1_half_f16(mat, x, bias, out, use_f16c);
     }
 }
 
 pub struct ConvPart {
     pub use_avx2: bool,
+    pub use_f16c: bool,
     erb_conv0_w: Vec<f32>,
     erb_conv0_b: Vec<f32>,
     erb_conv1_dw: Vec<f32>,
@@ -144,11 +146,14 @@ impl ConvPart {
     ) -> Result<Box<Self>, String> {
         #[cfg(target_arch = "x86_64")]
         let use_avx2 = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
+        #[cfg(target_arch = "x86_64")]
+        let use_f16c = use_avx2 && is_x86_feature_detected!("f16c");
         #[cfg(not(target_arch = "x86_64"))]
-        let use_avx2 = false;
+        let (use_avx2, use_f16c) = (false, false);
 
         Ok(Box::new(Self {
             use_avx2,
+            use_f16c,
             erb_conv0_w: take_vec(te, "onnx::Conv_375", 64 * 9)?,
             erb_conv0_b: take_vec(te, "onnx::Conv_376", 64)?,
             erb_conv1_dw: take_vec(te, "erb_conv1.1.weight", 64 * 6)?,

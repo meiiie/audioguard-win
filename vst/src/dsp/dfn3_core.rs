@@ -71,13 +71,13 @@ impl Dfn3Core {
     }
 
     fn step_gru(&mut self, idx: usize, x: &[f32; H512]) {
-        let avx = self.conv.use_avx2;
+        let f16c = self.conv.use_f16c;
         let h_prev = self.h[idx];
         let mut wx = [0.0f32; G3H_HALF];
         let mut rh = [0.0f32; G3H_HALF];
         for half in 0..2usize {
-            self.grus[idx].gemv1_half(false, half, x, &mut wx, avx);
-            self.grus[idx].gemv1_half(true, half, &h_prev, &mut rh, avx);
+            self.grus[idx].gemv1_half(false, half, x, &mut wx, f16c);
+            self.grus[idx].gemv1_half(true, half, &h_prev, &mut rh, f16c);
             let off = half * H256;
             gru_update_half(
                 &wx,

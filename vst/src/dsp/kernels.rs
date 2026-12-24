@@ -28,14 +28,74 @@ fn split_half_row(half: usize, blk: usize, j: usize) -> usize {
     gate * H512 + half * H256 + sub
 }
 
-pub fn pack_half_1536x512(src: &[f32], half: usize) -> Vec<f32> {
-    let mut packed = vec![0.0f32; 24 * H512 * 32];
+/// IEEE-754 binary32 -> binary16 (round-to-nearest-even), used once at model load time.
+#[inline]
+pub fn f32_to_f16(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let frac = bits & 0x007F_FFFF;
+    if exp == 255 {
+        return sign | 0x7C00 | if frac != 0 { 0x0200 } else { 0 };
+    }
+    let new_exp = exp - 112; // 127 - 15
+    if new_exp >= 31 {
+        return sign | 0x7BFF; // saturate to max finite f16 (65504)
+    }
+    if new_exp <= 0 {
+        if new_exp < -10 {
+            return sign;
+        }
+        let mant = frac | 0x0080_0000;
+        let shift = (14 - new_exp) as u32;
+        let half_bit = 1u32 << (shift - 1);
+        let rounded = (mant + half_bit - 1 + ((mant >> shift) & 1)) >> shift;
+        return sign | (rounded as u16);
+    }
+    let round_bias = 0x0FFF + ((frac >> 13) & 1);
+    let rounded_frac = frac + round_bias;
+    if rounded_frac >= 0x0080_0000 {
+        let next_e = new_exp + 1;
+        if next_e >= 31 {
+            return sign | 0x7BFF;
+        }
+        return sign | ((next_e as u16) << 10);
+    }
+    sign | ((new_exp as u16) << 10) | ((rounded_frac >> 13) as u16)
+}
+
+/// Portable scalar IEEE-754 binary16 -> binary32 fallback (used only when CPU lacks F16C).
+#[inline]
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = u32::from(h & 0x8000) << 16;
+    let exp = u32::from((h >> 10) & 0x1F);
+    let frac = u32::from(h & 0x03FF);
+    if exp == 0 {
+        if frac == 0 {
+            return f32::from_bits(sign);
+        }
+        let mut m = frac;
+        let mut e = 113u32;
+        while (m & 0x0400) == 0 {
+            m <<= 1;
+            e -= 1;
+        }
+        return f32::from_bits(sign | (e << 23) | ((m & 0x03FF) << 13));
+    }
+    if exp == 31 {
+        return f32::from_bits(sign | 0x7F80_0000 | (frac << 13));
+    }
+    f32::from_bits(sign | ((exp + 112) << 23) | (frac << 13))
+}
+
+pub fn pack_half_1536x512_f16(src: &[f32], half: usize) -> Vec<u16> {
+    let mut packed = vec![0u16; 24 * H512 * 32];
     for blk in 0..24usize {
         for k in 0..H512 {
             let dst_base = blk * H512 * 32 + k * 32;
             for j in 0..32usize {
                 let row = split_half_row(half, blk, j);
-                packed[dst_base + j] = src[row * H512 + k];
+                packed[dst_base + j] = f32_to_f16(src[row * H512 + k]);
             }
         }
     }
@@ -68,9 +128,9 @@ pub fn gru_update_half(
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-unsafe fn gemv1_half_avx2(
-    mat_half: &[f32],
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn gemv1_half_f16_avx2(
+    mat_half: &[u16],
     x: &[f32; H512],
     bias_half: &[f32; G3H_HALF],
     out_half: &mut [f32; G3H_HALF],
@@ -89,10 +149,14 @@ unsafe fn gemv1_half_avx2(
         for &xk in x.iter() {
             let xv = _mm256_set1_ps(xk);
             unsafe {
-                s0 = _mm256_fmadd_ps(xv, _mm256_loadu_ps(wp), s0);
-                s1 = _mm256_fmadd_ps(xv, _mm256_loadu_ps(wp.add(8)), s1);
-                s2 = _mm256_fmadd_ps(xv, _mm256_loadu_ps(wp.add(16)), s2);
-                s3 = _mm256_fmadd_ps(xv, _mm256_loadu_ps(wp.add(24)), s3);
+                let w0 = _mm256_cvtph_ps(_mm_loadu_si128(wp as *const __m128i));
+                let w1 = _mm256_cvtph_ps(_mm_loadu_si128(wp.add(8) as *const __m128i));
+                let w2 = _mm256_cvtph_ps(_mm_loadu_si128(wp.add(16) as *const __m128i));
+                let w3 = _mm256_cvtph_ps(_mm_loadu_si128(wp.add(24) as *const __m128i));
+                s0 = _mm256_fmadd_ps(xv, w0, s0);
+                s1 = _mm256_fmadd_ps(xv, w1, s1);
+                s2 = _mm256_fmadd_ps(xv, w2, s2);
+                s3 = _mm256_fmadd_ps(xv, w3, s3);
                 wp = wp.add(32);
             }
         }
@@ -117,26 +181,26 @@ unsafe fn gemv1_half_avx2(
     }
 }
 
-pub fn gemv1_half(
-    mat_half: &[f32],
+pub fn gemv1_half_f16(
+    mat_half: &[u16],
     x: &[f32; H512],
     bias_half: &[f32; G3H_HALF],
     out_half: &mut [f32; G3H_HALF],
-    use_avx2: bool,
+    use_f16c: bool,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if use_avx2 {
-        unsafe { gemv1_half_avx2(mat_half, x, bias_half, out_half) };
+    if use_f16c {
+        unsafe { gemv1_half_f16_avx2(mat_half, x, bias_half, out_half) };
         return;
     }
-    let _ = use_avx2;
+    let _ = use_f16c;
     out_half.fill(0.0);
     for blk in 0..24usize {
         let bo = blk * 32;
         for (k, &xk) in x.iter().enumerate() {
             let row = &mat_half[blk * H512 * 32 + k * 32..blk * H512 * 32 + (k + 1) * 32];
             for j in 0..32 {
-                out_half[bo + j] = xk.mul_add(row[j], out_half[bo + j]);
+                out_half[bo + j] = xk.mul_add(f16_to_f32(row[j]), out_half[bo + j]);
             }
         }
         for j in 0..32 {
@@ -443,5 +507,43 @@ pub fn df_convp_add(
             }
             out_f[oc] += relu(acc);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f32_f16_roundtrip_and_f16c_gemv_parity() {
+        for &v in &[0.0f32, -0.0, 1.0, -1.0, 0.25, -0.125, 2.345, 1e-4, -2.75] {
+            let rt = f16_to_f32(f32_to_f16(v));
+            let tol = v.abs() * 1e-3 + 1e-4;
+            assert!((rt - v).abs() <= tol, "f16 roundtrip mismatch: {v} -> {rt}");
+        }
+        let mat: Vec<u16> = (0..24 * H512 * 32)
+            .map(|i| f32_to_f16(((i % 97) as f32 - 48.0) * 0.01))
+            .collect();
+        let x: [f32; H512] = std::array::from_fn(|i| ((i % 29) as f32 - 14.0) * 0.05);
+        let bias: [f32; G3H_HALF] = std::array::from_fn(|i| (i as f32) * 0.001 - 0.3);
+        let mut ref_out = [0.0f32; G3H_HALF];
+        let mut simd_out = [0.0f32; G3H_HALF];
+        gemv1_half_f16(&mat, &x, &bias, &mut ref_out, false);
+        #[cfg(target_arch = "x86_64")]
+        let has_f16c = is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("f16c");
+        #[cfg(not(target_arch = "x86_64"))]
+        let has_f16c = false;
+        gemv1_half_f16(&mat, &x, &bias, &mut simd_out, has_f16c);
+        let max_err = ref_out
+            .iter()
+            .zip(&simd_out)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 1e-4,
+            "F16C AVX2 GEMV diverged from scalar: {max_err}"
+        );
     }
 }

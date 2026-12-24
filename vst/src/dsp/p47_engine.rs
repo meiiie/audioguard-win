@@ -28,12 +28,13 @@ use super::dfn3_conv::{DF_BINS, DF_TAPS, ERB_BANDS};
 use super::dfn3_core::Dfn3Core;
 use super::p47_heads::{P47GateNet, P47RouterNet, load_p47_meta};
 use super::p47_spec::{P47Frontend, SPEC_BINS, blend_att_limit};
-use super::p47_worker::P47PrivWorker;
 use super::voice_chain::VoiceChain;
 use super::voice_lock::VoiceLock;
 use crate::domain::{ShieldMode, VoiceprintBlob};
 
-const SING_HOLD_HOPS: u8 = 55; // 550 ms phrase sustain across sung consonants/breaths
+const SING_HOLD_HOPS: u8 = 35; // 350 ms phrase sustain across sung consonants/breaths
+const SUSTAIN_STREAK_MIN: u8 = 36; // 360 ms high-HNR vocal sustain (beyond spoken syllables)
+const HIGH_NOTE_STREAK_MIN: u8 = 18; // 180 ms high sung note (>=230 Hz) rescues soprano/belt trills
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveBranch {
@@ -45,12 +46,14 @@ enum ActiveBranch {
 
 pub struct P47Engine {
     stock: Box<Dfn3Core>,
-    priv_worker: P47PrivWorker,
+    priv_core: Box<Dfn3Core>,
+    gate: Box<P47GateNet>,
     router: Box<P47RouterNet>,
     shield_v6: SstHarmonicShieldV6,
     sst_sustain: CausalSstAnalyzer,
     sing_mix: f32,
     sing_hold: u8,
+    sustain_streak: u8,
     stock_warm: bool,
     priv_warm: bool,
     gate_cfg: P47DualGateConfig,
@@ -92,12 +95,14 @@ impl P47Engine {
         let (gate_cfg, thresholds) = load_p47_meta(&p47_bundle_dir.join("p47_meta.json"));
         Ok(Box::new(Self {
             stock,
-            priv_worker: P47PrivWorker::spawn(priv_core, gate),
+            priv_core,
+            gate,
             router,
             shield_v6: SstHarmonicShieldV6::default(),
             sst_sustain: CausalSstAnalyzer::new(),
             sing_mix: 0.0,
             sing_hold: 0,
+            sustain_streak: 0,
             stock_warm: false,
             priv_warm: false,
             gate_cfg,
@@ -114,12 +119,14 @@ impl P47Engine {
 
     pub fn reset(&mut self) {
         self.stock.reset();
-        self.priv_worker.reset();
+        self.priv_core.reset();
+        self.gate.reset();
         self.router.reset();
         self.shield_v6.reset();
         self.sst_sustain.reset();
         self.sing_mix = 0.0;
         self.sing_hold = 0;
+        self.sustain_streak = 0;
         self.stock_warm = false;
         self.priv_warm = false;
         self.gate_state.reset();
@@ -143,13 +150,13 @@ impl P47Engine {
         enable_mute: bool,
     ) -> (Frame, P44RouteWeights) {
         let (bands, feat_spec) = self.fe.analyze_hop(input);
-        self.priv_worker.submit(&bands, &feat_spec, &self.fe.ac_buf);
         let (s_gains, s_weights, emb_stock) = self.stock.step(&bands, &feat_spec);
         let ac168: &[f32; P44_ACOUSTIC_DIM] = self.fe.ac_buf[..P44_ACOUSTIC_DIM]
             .try_into()
             .unwrap_or(&[0.0; P44_ACOUSTIC_DIM]);
         let z_route = self.router.step(&emb_stock, ac168);
-        let (m_v, c_v, z_pf) = self.priv_worker.wait();
+        let (m_v, c_v, emb_priv) = self.priv_core.step(&bands, &feat_spec);
+        let z_pf = self.gate.step(&emb_priv, &self.fe.ac_buf);
         let rw = p47_compute_route_weights(
             z_pf[0],
             z_pf[1],
@@ -186,15 +193,21 @@ impl P47Engine {
 
     fn ensure_priv_warm(&mut self) {
         if !self.priv_warm {
-            self.priv_worker.reset();
+            self.priv_core.reset();
+            self.gate.reset();
             self.gate_state.reset();
             self.fe.sing_syn_mem.fill(0.0);
             self.priv_warm = true;
         }
     }
 
-    fn finish_priv_spec(&mut self) -> [C; SPEC_BINS] {
-        let (m_v, c_v, z_pf) = self.priv_worker.wait();
+    fn step_priv_spec(
+        &mut self,
+        bands: &[f32; ERB_BANDS],
+        feat_spec: &[f32; DF_BINS * 2],
+    ) -> [C; SPEC_BINS] {
+        let (m_v, c_v, emb_priv) = self.priv_core.step(bands, feat_spec);
+        let z_pf = self.gate.step(&emb_priv, &self.fe.ac_buf);
         let rw = p47_compute_route_weights(
             z_pf[0],
             z_pf[1],
@@ -226,6 +239,7 @@ impl P47Engine {
             self.sst_sustain.reset();
             self.sing_mix = 0.0;
             self.sing_hold = 0;
+            self.sustain_streak = 0;
         }
         self.last_branch = next;
         switched
@@ -266,8 +280,7 @@ impl P47Engine {
     ) -> (Frame, bool) {
         self.ensure_priv_warm();
         let raw_spec = self.fe.history[DF_TAPS - 1];
-        self.priv_worker.submit(bands, feat_spec, &self.fe.ac_buf);
-        let mut sp = self.finish_priv_spec();
+        let mut sp = self.step_priv_spec(bands, feat_spec);
         blend_att_limit(&mut sp, &raw_spec, att_alpha);
         let ca = run_guard
             && self
@@ -311,10 +324,29 @@ impl P47Engine {
             && sst_now.locked_harmonics >= 3
             && sst_now.sst_coherence >= 0.48
             && sst_now.hnr >= 3.5;
+        if harmonic_sustain && sst_now.sst_coherence >= 0.62 && sst_now.hnr >= 6.8 {
+            self.sustain_streak = self.sustain_streak.saturating_add(1).min(50);
+        } else if harmonic_sustain
+            && sst_now.f0_hz >= 230.0
+            && sst_now.sst_coherence >= 0.54
+            && sst_now.hnr >= 5.0
+        {
+            self.sustain_streak = self.sustain_streak.saturating_add(2).min(50);
+        } else {
+            self.sustain_streak = self.sustain_streak.saturating_sub(2);
+        }
+        let sustain_trigger = self.sustain_streak >= SUSTAIN_STREAK_MIN
+            || (sst_now.f0_hz >= 230.0 && self.sustain_streak >= HIGH_NOTE_STREAK_MIN * 2);
+        let strong_sing_sustain = sustain_trigger
+            || (harmonic_sustain
+                && sst_now.f0_hz >= 230.0
+                && sst_now.sst_coherence >= 0.56
+                && sst_now.hnr >= 5.2);
 
-        // Fast Path A: Sustained singing runs ONLY `priv_worker` (~2.1 ms).
-        if self.sing_mix >= 0.999 && (self.sing_hold > 0 || harmonic_sustain) {
-            self.sing_hold = if harmonic_sustain {
+        // Fast Path A: Sustained singing runs ONLY `priv_core` (~1.3 ms).
+        // Refresh hold ONLY on genuine singing sustain so normal speech exits within 350 ms.
+        if self.sing_mix >= 0.999 && (self.sing_hold > 0 || strong_sing_sustain) {
+            self.sing_hold = if strong_sing_sustain {
                 SING_HOLD_HOPS
             } else {
                 self.sing_hold.saturating_sub(1)
@@ -330,13 +362,13 @@ impl P47Engine {
             );
         }
 
-        // Fast Path B: Pure speech/noise runs ONLY `stock` (~2.0 ms).
+        // Fast Path B: Pure speech/noise runs ONLY `stock` (~1.3 ms).
         if self.sing_mix <= 0.001 {
             self.ensure_stock_warm();
             let raw_spec = self.fe.history[DF_TAPS - 1];
             let (s_g, s_w, _) = self.stock.step(bands, feat_spec);
             let mut s_sp = self.fe.build_filtered_spec(&s_g, &s_w);
-            if self.probe_sst_singing(input, &mut s_sp) >= 0.14 {
+            if self.probe_sst_singing(input, &mut s_sp) >= 0.38 || sustain_trigger {
                 self.sing_hold = SING_HOLD_HOPS;
                 self.sing_mix = (self.sing_mix + 0.34).min(1.0);
             } else {
@@ -360,7 +392,7 @@ impl P47Engine {
             att_alpha,
             run_guard,
             strict_gate,
-            harmonic_sustain,
+            strong_sing_sustain,
         )
     }
 
@@ -378,11 +410,10 @@ impl P47Engine {
         let raw_spec = self.fe.history[DF_TAPS - 1];
         self.ensure_stock_warm();
         self.ensure_priv_warm();
-        self.priv_worker.submit(bands, feat_spec, &self.fe.ac_buf);
         let (s_g, s_w, _) = self.stock.step(bands, feat_spec);
-        let mut v_sp = self.finish_priv_spec();
+        let mut v_sp = self.step_priv_spec(bands, feat_spec);
         let mut s_sp = self.fe.build_filtered_spec(&s_g, &s_w);
-        if self.probe_sst_singing(input, &mut s_sp) >= 0.14 || harmonic_sustain {
+        if self.probe_sst_singing(input, &mut s_sp) >= 0.38 || harmonic_sustain {
             self.sing_hold = SING_HOLD_HOPS;
             self.sing_mix = (self.sing_mix + 0.34).min(1.0);
         } else if self.sing_hold > 0 {
