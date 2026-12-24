@@ -16,7 +16,7 @@ use super::setup_scripts::{
 use crate::domain::{Lang, ThemePref};
 use crate::infra::ipc_store::default_ipc_dir;
 use crate::infra::win_window::{
-    WM_WAKE_WINDOW, is_window_class_open, probe_system_status, refresh_shell_icons,
+    WM_WAKE_WINDOW, detect_os_lang, is_window_class_open, probe_system_status, refresh_shell_icons,
     signal_existing_window,
 };
 use crate::ui::state::{InstalledLifecycle, SetupPhase, SetupSnapshot};
@@ -287,6 +287,47 @@ fn apply_preview_mode(pm: PreviewMode, state: &Arc<Mutex<SetupSnapshot>>) {
     }
 }
 
+fn run_install_script_with_progress(
+    args: &SetupArgs,
+    install_ps1: &Path,
+    src_dir: &Path,
+    app_dir: &Path,
+    ipc_dir: &Path,
+    state: &Arc<Mutex<SetupSnapshot>>,
+) -> Result<(), String> {
+    let prog_file = app_dir.join("install.progress");
+    let _ = fs::remove_file(&prog_file);
+    let vi = args.lang_override.unwrap_or_else(detect_os_lang) == Lang::Vi;
+    let script =
+        build_install_vst_script(args, install_ps1, src_dir, app_dir, ipc_dir, &prog_file, vi);
+    let stop_poll = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (sp_c, st_c, pf_c) = (Arc::clone(&stop_poll), Arc::clone(state), prog_file.clone());
+    let poller = std::thread::spawn(move || {
+        while !sp_c.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(raw) = fs::read_to_string(&pf_c)
+                && let Some((pct_s, sub)) = raw.trim().split_once('|')
+            {
+                let pct = pct_s.trim().parse::<u8>().ok().map(|p| p.clamp(48, 91));
+                let phase = if pct.unwrap_or(50) >= 84 {
+                    SetupPhase::Installing
+                } else {
+                    SetupPhase::DownloadingModels
+                };
+                let sub_opt = (!sub.trim().is_empty()).then(|| sub.trim().to_string());
+                if let Ok(mut g) = st_c.lock() {
+                    g.advance(phase, pct, sub_opt);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    });
+    let ps_res = run_hidden_ps(&script);
+    stop_poll.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = poller.join();
+    let _ = fs::remove_file(&prog_file);
+    ps_res.map(|_| ())
+}
+
 fn execute_install(args: &SetupArgs, state: &Arc<Mutex<SetupSnapshot>>) -> Result<(), String> {
     let app_dir = args.resolved_install_dir();
     let ipc_dir = args.resolved_ipc_dir();
@@ -312,11 +353,11 @@ fn execute_install(args: &SetupArgs, state: &Arc<Mutex<SetupSnapshot>>) -> Resul
         } else {
             SetupPhase::DownloadingModels
         },
-        Some(68),
+        Some(48),
     );
-    let script = build_install_vst_script(args, &install_ps1, &src_dir, &app_dir, &ipc_dir);
-    set_phase(state, SetupPhase::Installing, Some(82));
-    if let Err(err) = run_hidden_ps(&script) {
+    if let Err(err) =
+        run_install_script_with_progress(args, &install_ps1, &src_dir, &app_dir, &ipc_dir, state)
+    {
         append_log(&log_path, &format!("install_vst.ps1 error: {err}"));
         return Err(err);
     }

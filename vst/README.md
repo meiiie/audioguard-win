@@ -42,7 +42,7 @@ Highlights:
 
 ## Quick install (`.exe`, `.msi`, or 1-line PowerShell)
 
-All three Windows x64 options download or verify the pinned MIT DeepFilterNet3-LL weights by SHA-256 and require no Rust compiler or VB-CABLE:
+All three Windows x64 options automatically download and SHA-256-verify the complete runtime bundle (`DeepFilterNet3-LL` MIT base, `P47_C1` Speech + Singing core, `sherpa-onnx v2.0.4` + `CAM++ 192D` Male/Female Voice Lock, and Bài 18 offline Vietnamese F8 dictation `audioguard.exe` + `Zipformer-Vi` + `Silero VAD`) with zero Rust compiler or VB-CABLE required:
 
 1. **1-click GUI installer & Maintenance Hub — `AudioGuardSetup.exe`** (recommended):
    Download `AudioGuardSetup.exe` from [GitHub Releases](https://github.com/meiiie/audioguard-win/releases/latest) and run it. Re-running on an already-installed PC opens the **Maintenance Hub** (**Open AudioGuard** / **Repair & Update** / **Uninstall**). Supports `--silent`, `--repair`, `--maintenance`, and `--uninstall`.

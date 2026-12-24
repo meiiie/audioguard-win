@@ -19,10 +19,12 @@ Tài liệu này liệt kê các thư viện và mô hình mà AudioGuard-Win d�
 
 | Mô hình | Dùng cho | Giấy phép | Lưu ý |
 |---|---|---|---|
-| `hynt/Zipformer-30M-RNNT-6000h` | Gõ tiếng Việt F8 | **CC-BY-NC-ND-4.0** | Chỉ dùng phi thương mại, không phân phối bản đã sửa, phải ghi công tác giả. |
+| `hynt/Zipformer-30M-RNNT-6000h` | Gõ tiếng Việt F8 (`k2-fsa/sherpa-onnx` release) | **CC-BY-NC-ND-4.0** | Chỉ dùng phi thương mại, không phân phối bản đã sửa, phải ghi công tác giả. |
+| Silero VAD (`silero_vad.onnx`) | Phát hiện tiếng nói cho gõ F8 | MIT | Tải từ `k2-fsa/sherpa-onnx` release, xác thực SHA-256. |
 | Moonshine-v2-Base-Vi | Chỉ dùng trong nghiên cứu | Phi thương mại | Không đưa vào gói mặc định. |
-| Whisper tiny (`assets/stt`) | Nhận dạng tiếng Anh | MIT | Cần xác minh lại nguồn tải. |
-| CAM++ (`campplus_sv.onnx`) | Đăng ký giọng (TSE) | Apache-2.0 (3D-Speaker) | Cần xác minh lại nguồn tải. |
+| Whisper tiny (`assets/stt`) | Nhận dạng tiếng Anh | MIT | Tải từ `k2-fsa/sherpa-onnx` release, xác thực SHA-256. |
+| CAM++ (`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`) | Khóa giọng nói 192D Nam/Nữ (`Chỉ giọng bạn`) | Apache-2.0 (3D-Speaker) | Tải từ `k2-fsa/sherpa-onnx` `speaker-recongition-models`, xác thực SHA-256. |
+| AudioGuard `P47_C1` (`ll_p47_c1/`) | Lõi lọc Nói + Hát thuần Rust (`AudioGuard-P47C1-0.1.0.zip`) | Apache-2.0 (The Wiii Lab) | Tinh chỉnh từ DeepFilterNet3-LL (MIT) trên dữ liệu mở (VocalSet CC-BY, FSD50K CC0/CC-BY, VCTK CC-BY, DNS). |
 
 ## Hệ quả
 

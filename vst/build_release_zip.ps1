@@ -104,6 +104,13 @@ if (Test-Path -LiteralPath $msiPath) {
     $msiSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $msiPath).Hash
     $sumsLines += "$($msiSha.ToLowerInvariant())  AudioGuard-$Version-win-x64.msi"
 }
+foreach ($extraPkg in "AudioGuard-P47C1-$Version.zip", "AudioGuard-Dictate-$Version-win-x64.zip") {
+    $extraPath = Join-Path $root "dist\$extraPkg"
+    if (Test-Path -LiteralPath $extraPath) {
+        $extraSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $extraPath).Hash
+        $sumsLines += "$($extraSha.ToLowerInvariant())  $extraPkg"
+    }
+}
 
 # Emit unified SHA256SUMS.txt alongside ZIP/EXE/MSI for GitHub Releases & quick_install.ps1
 $sumsPath = Join-Path $root 'dist\SHA256SUMS.txt'

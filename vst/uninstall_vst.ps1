@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [string]$EqApoDir = 'C:\Program Files\EqualizerAPO',
@@ -34,19 +34,16 @@ function Remove-VstBundle([string]$VstDir) {
         Remove-Item -LiteralPath $dllPath -Force
         $removedAny = $true
     }
-    $llDir = Join-Path $VstDir 'll'
-    if (Test-Path -LiteralPath $llDir) {
-        foreach ($name in 'enc.onnx', 'erb_dec.onnx', 'df_dec.onnx') {
-            $p = Join-Path $llDir $name
-            if (Test-Path -LiteralPath $p) {
-                Remove-Item -LiteralPath $p -Force
-                $removedAny = $true
-            }
+    foreach ($sub in 'll', 'll_h4', 'll_p47_c1', 'll_p47_b1') {
+        $subDir = Join-Path $VstDir $sub
+        if (Test-Path -LiteralPath $subDir) {
+            Remove-Item -LiteralPath $subDir -Recurse -Force -ErrorAction SilentlyContinue
+            $removedAny = $true
         }
-        $remaining = Get-ChildItem -LiteralPath $llDir -Force -ErrorAction SilentlyContinue
-        if (-not $remaining) {
-            Remove-Item -LiteralPath $llDir -Force
-        }
+    }
+    $oldDll = Join-Path $VstDir 'audioguard_vst.dll.old'
+    if (Test-Path -LiteralPath $oldDll) {
+        Remove-Item -LiteralPath $oldDll -Force -ErrorAction SilentlyContinue
     }
     return $removedAny
 }
@@ -65,21 +62,25 @@ if ([string]::IsNullOrWhiteSpace($StartMenuDir)) {
 Write-Host ""
 Write-Host "=== AudioGuard-Win VST2 + Streamer Mic Deck Uninstaller ===" -ForegroundColor Cyan
 
-# 1. Stop AudioGuard Mic Deck if running from this install dir
-$deckTarget = Join-Path $AppInstallDir 'audioguard_deck.exe'
-$procs = Get-Process -Name 'audioguard_deck' -ErrorAction SilentlyContinue
-foreach ($p in $procs) {
-    try {
-        if ([string]::IsNullOrEmpty($p.Path) -or ($p.Path -ieq $deckTarget)) {
-            $p.CloseMainWindow() | Out-Null
-            if (-not $p.WaitForExit(1500)) {
-                $p.Kill()
-                $p.WaitForExit(1500) | Out-Null
+# 1. Stop AudioGuard Mic Deck & Bài 18 Dictate helper if running from this install dir
+foreach ($pair in @(
+    @{ Name = 'audioguard_deck'; Path = (Join-Path $AppInstallDir 'audioguard_deck.exe') },
+    @{ Name = 'audioguard'; Path = (Join-Path $AppInstallDir 'audioguard.exe') }
+)) {
+    $procs = Get-Process -Name $pair.Name -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+        try {
+            if ([string]::IsNullOrEmpty($p.Path) -or ($p.Path -ieq $pair.Path)) {
+                $p.CloseMainWindow() | Out-Null
+                if (-not $p.WaitForExit(1500)) {
+                    $p.Kill()
+                    $p.WaitForExit(1500) | Out-Null
+                }
+                Write-Host "[OK] Stopped running $($pair.Name)" -ForegroundColor Green
             }
-            Write-Host "[OK] Stopped running AudioGuard Mic Deck" -ForegroundColor Green
+        } catch {
+            # Ignore race
         }
-    } catch {
-        # Ignore race
     }
 }
 

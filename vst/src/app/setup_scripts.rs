@@ -208,7 +208,7 @@ pub fn build_post_install_ps(
              Set-ItemProperty -Path $k -Name 'UninstallString' -Value '\"{setup_s}\" --uninstall'\n\
              Set-ItemProperty -Path $k -Name 'QuietUninstallString' -Value '\"{setup_s}\" --uninstall --silent'\n\
              Set-ItemProperty -Path $k -Name 'URLInfoAbout' -Value 'https://github.com/{REPO_SLUG}'\n\
-             Set-ItemProperty -Path $k -Name 'EstimatedSize' -Type DWord -Value 6200\n\
+             Set-ItemProperty -Path $k -Name 'EstimatedSize' -Type DWord -Value 185000\n\
              Set-ItemProperty -Path $k -Name 'NoModify' -Type DWord -Value 1\n\
              Set-ItemProperty -Path $k -Name 'NoRepair' -Type DWord -Value 1"
         ));
@@ -222,6 +222,8 @@ pub fn build_install_vst_script(
     src_dir: &Path,
     app_dir: &Path,
     ipc_dir: &Path,
+    progress_file: &Path,
+    vi: bool,
 ) -> String {
     let mut flags = vec![
         format!("-SourceDir '{}'", ps_sq(&src_dir.to_string_lossy())),
@@ -232,6 +234,11 @@ pub fn build_install_vst_script(
         ),
         format!("-AppInstallDir '{}'", ps_sq(&app_dir.to_string_lossy())),
         format!("-IpcDir '{}'", ps_sq(&ipc_dir.to_string_lossy())),
+        format!(
+            "-ProgressFile '{}'",
+            ps_sq(&progress_file.to_string_lossy())
+        ),
+        format!("-Lang '{}'", if vi { "vi" } else { "en" }),
         "-NoLaunch".into(),
     ];
     if let Some(ref sm) = args.start_menu_dir {
