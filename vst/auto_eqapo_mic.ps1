@@ -282,10 +282,21 @@ function Read-CaptureRows($WinEl) {
 function Enable-CaptureRowCheckbox([IntPtr]$MainHwnd, $Col0El) {
     if ((Get-ElementToggleState $Col0El) -eq 'On') { return $true }
 
-    # Attempt 1: Qt 6 QStyledItemDelegate::editorEvent handles VK_SPACE on focused TreeItem
+    # Attempt 0: Official UIA TogglePattern (Qt6 QAccessibleTableCell::toggle -> Qt::Checked directly,
+    # zero focus/DPI/indentation sensitivity).
+    try {
+        $tp = $null
+        if ($Col0El.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp)) {
+            $tp.Toggle()
+            Start-Sleep -Milliseconds 240
+            if ((Get-ElementToggleState $Col0El) -eq 'On') { return $true }
+        }
+    } catch {}
+
+    # Attempt 1: Focus row via UIA Select + click row label + VK_SPACE
     [void][AgUiaNative]::ShowWindow($MainHwnd, 9) # SW_RESTORE
     [void][AgUiaNative]::SetForegroundWindow($MainHwnd)
-    Start-Sleep -Milliseconds 100
+    Start-Sleep -Milliseconds 120
     try {
         $sel = $null
         if ($Col0El.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sel)) {
@@ -294,26 +305,23 @@ function Enable-CaptureRowCheckbox([IntPtr]$MainHwnd, $Col0El) {
     } catch {}
     try { $Col0El.SetFocus() } catch {}
     Start-Sleep -Milliseconds 120
-    [void][AgUiaNative]::PostMessageW($MainHwnd, 0x0100, [IntPtr]0x20, [IntPtr]0x00390001) # WM_KEYDOWN VK_SPACE
-    Start-Sleep -Milliseconds 35
-    [void][AgUiaNative]::PostMessageW($MainHwnd, 0x0101, [IntPtr]0x20, [IntPtr]0xC0390001) # WM_KEYUP VK_SPACE
-    Start-Sleep -Milliseconds 260
-    if ((Get-ElementToggleState $Col0El) -eq 'On') { return $true }
-
-    # Attempt 2: SendKeys Space with window focused
-    [void][AgUiaNative]::SetForegroundWindow($MainHwnd)
-    try { $Col0El.SetFocus() } catch {}
-    Start-Sleep -Milliseconds 80
+    $rect = $Col0El.Current.BoundingRectangle
+    if (-not $rect.IsEmpty -and $rect.Width -gt 24 -and $rect.Height -gt 6) {
+        $cy = [int][Math]::Round($rect.Top + $rect.Height * 0.5)
+        $labelX = [int][Math]::Round($rect.Left + $rect.Width * 0.72)
+        [AgUiaNative]::ClickAtAndRestore($labelX, $cy)
+        Start-Sleep -Milliseconds 120
+    }
     [System.Windows.Forms.SendKeys]::SendWait(' ')
     Start-Sleep -Milliseconds 260
     if ((Get-ElementToggleState $Col0El) -eq 'On') { return $true }
 
-    # Attempt 3: Direct DPI-aware click on the checkbox inside QTreeView::visualRect(index)
-    $rect = $Col0El.Current.BoundingRectangle
+    # Attempt 2: Direct DPI-aware click across indented Qt6 QTreeView checkbox offsets
     if (-not $rect.IsEmpty -and $rect.Width -gt 8 -and $rect.Height -gt 6) {
         $cy = [int][Math]::Round($rect.Top + $rect.Height * 0.5)
-        foreach ($frac in @(0.52, 0.95)) {
+        foreach ($frac in @(1.45, 1.85, 1.10, 0.55, 2.25)) {
             $cx = [int][Math]::Round($rect.Left + $rect.Height * $frac)
+            if ($cx -ge $rect.Right - 4) { continue }
             [void][AgUiaNative]::SetForegroundWindow($MainHwnd)
             Start-Sleep -Milliseconds 60
             [AgUiaNative]::ClickAtAndRestore($cx, $cy)

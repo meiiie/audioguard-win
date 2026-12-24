@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetTimer, ShowWindow, WM_APP,
 };
 
-use super::campp_sidecar::CamppSidecar;
+use super::campp_sidecar::{CamppSidecar, load_campp_embedding};
 use super::dictate_mgr::{DictateManager, DictateStatus};
 use super::eqapo::enumerate_input_mics;
 use super::hotkeys::{
@@ -86,7 +86,7 @@ pub fn build_initial_model(
     app_dir: &Path,
     ipc_dir: &Path,
 ) -> (DeckModel, DictateManager, LiveControlState) {
-    let prefs = load_app_prefs(app_dir);
+    let mut prefs = load_app_prefs(app_dir);
     let lang = arg_val(args, "--lang")
         .and_then(|v| Lang::parse(&v))
         .or(prefs.lang)
@@ -111,15 +111,19 @@ pub fn build_initial_model(
     } else {
         View::Welcome
     };
+    let inv = probe_model_inventory(Some(app_dir));
+    if !prefs.model_slot_explicit {
+        prefs.model_slot = inv.best_slot();
+    }
     let mut control = read_control(ipc_dir).unwrap_or_default();
     control.cough_guard = prefs.cough_guard;
     control.strict_gate = prefs.strict_gate;
     control.voice_lock = prefs.voice_lock;
     control.model_slot = prefs.model_slot;
     control.audition_bypass = false;
-    let inv = probe_model_inventory(Some(app_dir));
     let has_vp = read_voiceprint(ipc_dir).is_some();
     let has_campp = CamppSidecar::is_available(app_dir);
+    let has_campp_enrolled = load_campp_embedding(ipc_dir).is_some();
     let mut model = DeckModel::new(view, lang, theme_pref, os_light, control, sys);
     model.settings.prefs = prefs;
     model.settings.available_mics = enumerate_input_mics();
@@ -128,6 +132,7 @@ pub fn build_initial_model(
     model.settings.has_p47_b1 = inv.has_p47_b1;
     model.settings.has_voiceprint = has_vp;
     model.settings.has_campp = has_campp;
+    model.settings.has_campp_enrolled = has_campp_enrolled;
     let mut dictate = DictateManager::new(app_dir.to_path_buf());
     model.settings.dictate_state = map_dictate_status(dictate.status());
     apply_demo_flags(&mut model, args);
@@ -322,6 +327,7 @@ impl DeckShell {
                 || CamppSidecar::is_available(&self.app_dir),
                 |m| m.snapshot().has_campp,
             );
+            let has_campp_enrolled = load_campp_embedding(&self.ipc_dir).is_some();
             self.dispatch(DeckEvent::AvailableMicsUpdated {
                 mics,
                 has_h4: inv.has_h4,
@@ -329,6 +335,7 @@ impl DeckShell {
                 has_p47_b1: inv.has_p47_b1,
                 has_voiceprint: has_vp,
                 has_campp,
+                has_campp_enrolled,
             });
         }
         if let Some(out) = self
@@ -368,7 +375,7 @@ impl DeckShell {
             && !self.model.control.muted
             && self.model.control.voice_lock
             && self.model.settings.has_campp
-            && self.model.settings.has_voiceprint;
+            && self.model.settings.has_campp_enrolled;
         if let Some(ref mic) = self.live_mic {
             mic.set_capture_mode(want_local || want_sidecar, want_sidecar && !want_local);
         }

@@ -261,6 +261,7 @@ fn apply_demo_p47_and_settings(model: &mut DeckModel, has: &impl Fn(&str) -> boo
         model.settings.has_p47_b1 = true;
         model.settings.has_voiceprint = true;
         model.settings.has_campp = true;
+        model.settings.has_campp_enrolled = true;
         model.wave.voice_amp = 0.76;
         model.wave.noise_amp = 0.36;
         model.meter.step_gr(22.6, false, false, 0.033, false);
@@ -288,6 +289,7 @@ fn apply_demo_p47_and_settings(model: &mut DeckModel, has: &impl Fn(&str) -> boo
         model.settings.has_p47_b1 = true;
         model.settings.has_voiceprint = true;
         model.settings.has_campp = true;
+        model.settings.has_campp_enrolled = true;
         model.control.model_slot = MODEL_SLOT_P47_C1;
         model.settings.prefs.model_slot = MODEL_SLOT_P47_C1;
         model.control.strict_gate = true;

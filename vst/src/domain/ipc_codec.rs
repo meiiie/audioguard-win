@@ -51,7 +51,7 @@ impl Default for LiveControlState {
             att_lim: 1.0,
             cough_guard: true,
             audition_bypass: false,
-            strict_gate: false,
+            strict_gate: true,
             voice_lock: false,
             model_slot: 0,
             vp_seq: 0,

@@ -180,7 +180,11 @@ pub fn launch_or_wake_deck(app_dir: &Path, welcome_if_new: bool) -> bool {
     let mut cmd = Command::new(&deck_exe);
     cmd.current_dir(app_dir);
     if welcome_if_new {
-        cmd.arg("--welcome");
+        if probe_system_status(app_dir).all_ready() {
+            cmd.arg("--control");
+        } else {
+            cmd.arg("--setup");
+        }
     }
     if cmd.spawn().is_err() {
         return false;

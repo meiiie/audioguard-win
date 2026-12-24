@@ -16,6 +16,19 @@ pub struct ModelInventory {
     pub has_p47_b1: bool,
 }
 
+impl ModelInventory {
+    /// Highest-quality installed denoiser core (`P47_C1 > H4 Beta > Stock`).
+    pub const fn best_slot(self) -> u8 {
+        if self.has_p47_c1 {
+            MODEL_SLOT_P47_C1
+        } else if self.has_h4 {
+            MODEL_SLOT_H4_BETA
+        } else {
+            MODEL_SLOT_STOCK
+        }
+    }
+}
+
 pub fn has_ll_models(dir: &Path) -> bool {
     dir.join("enc.onnx").is_file()
         && dir.join("erb_dec.onnx").is_file()

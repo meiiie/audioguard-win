@@ -268,19 +268,22 @@ impl DeckModel {
                 has_p47_b1,
                 has_voiceprint,
                 has_campp,
+                has_campp_enrolled,
             } => {
                 let changed = self.settings.available_mics != mics
                     || self.settings.has_h4_models != has_h4
                     || self.settings.has_p47_c1 != has_p47_c1
                     || self.settings.has_p47_b1 != has_p47_b1
                     || self.settings.has_voiceprint != has_voiceprint
-                    || self.settings.has_campp != has_campp;
+                    || self.settings.has_campp != has_campp
+                    || self.settings.has_campp_enrolled != has_campp_enrolled;
                 self.settings.available_mics = mics;
                 self.settings.has_h4_models = has_h4;
                 self.settings.has_p47_c1 = has_p47_c1;
                 self.settings.has_p47_b1 = has_p47_b1;
                 self.settings.has_voiceprint = has_voiceprint;
                 self.settings.has_campp = has_campp;
+                self.settings.has_campp_enrolled = has_campp_enrolled;
                 return changed;
             }
             DeckEvent::VoiceEnrollFinished { ok, voiced_hops } => {

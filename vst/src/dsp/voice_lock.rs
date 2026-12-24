@@ -175,13 +175,16 @@ impl Default for VoiceLock {
 
 impl VoiceLock {
     pub fn new() -> Self {
+        // Calibrated inside verified 11-speaker VIVOS 1.0s CAM++ margin [0.3316..0.4849];
+        // short 60 ms holdover avoids stacking 280 ms lag onto CAM++'s 1 s smoothed window.
+        let mut campp_gate = TseIdentityGate::new(0.36, 0.46);
+        campp_gate.hold_hops = 6;
         Self {
             pre: build_preemph_table(),
             dct: build_dct_16x24(),
             voiceprint: None,
             gate: TseIdentityGate::new(0.62, 0.82),
-            // Calibrated cleanly inside verified 11-speaker VIVOS 1.0s CAM++ margin [0.3316..0.4849]
-            campp_gate: TseIdentityGate::new(0.36, 0.46),
+            campp_gate,
             prev_hop: [0.0; HOP],
             ema_cep: [0.0; CEP_DIM],
             ema_f0: 7.3,

@@ -272,10 +272,6 @@ foreach ($candRoot in @((Join-Path $SourceDir '..'), $SourceDir, (Join-Path $bin
                             Copy-Item -LiteralPath $sf -Destination (Join-Path $appP47 $f) -Force
                         }
                     }
-                    $trainedRt = Join-Path $fullRoot 'runs\phase48\screen\exported_B3_s4701_ep6\p47_router.onnx'
-                    if (Test-Path -LiteralPath $trainedRt) {
-                        Copy-Item -LiteralPath $trainedRt -Destination (Join-Path $appP47 'p47_router.onnx') -Force
-                    }
                     Write-Host "[OK] Installed optional $($p47Spec.Name) weights -> $appP47" -ForegroundColor Green
                 }
             }
@@ -432,7 +428,7 @@ Write-Host "  OBS / DAW VST2      : $(if ($obsInstalled) { "Installed ($ObsVstDi
 Write-Host ""
 Write-Host "  Live Streamer Hotkeys (work mid-call / in-game, 10 ms click-free crossfade):"
 Write-Host "    Ctrl+Alt+N  : Toggle Denoiser ON / BYPASS"
-Write-Host "    Ctrl+Alt+S  : Cycle Mode (Speech -> Universal -> Singing v6 -> Singing v7)"
+Write-Host "    Ctrl+Alt+S  : Cycle Mode (Speech -> Auto -> Singing -> Studio)"
 Write-Host "    Ctrl+Alt+M  : Streamer Mic MUTE (pins red corner HUD)"
 Write-Host "    Ctrl+Alt+A  : Cycle Strength (Max 100 dB -> Natural 20 dB -> Light 12 dB)"
 Write-Host "    Ctrl+Alt+D  : Toggle Voice-to-Keyboard Dictation (F8)"

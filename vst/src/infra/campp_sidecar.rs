@@ -21,7 +21,7 @@ use crate::domain::LiveControlState;
 
 const CAMPP_MAGIC: u32 = 0x4147_4350; // "AGCP"
 const CAMPP_WINDOW_16K: usize = 16_000; // 1.0 s active-speech window @ 16 kHz
-const CAMPP_SCORE_STRIDE_HOPS: u32 = 20; // Score every 200 ms active speech (~17 ms CPU 1T)
+const CAMPP_SCORE_STRIDE_HOPS: u32 = 15; // Score every 150 ms active speech (~17 ms CPU 1T)
 const CAMPP_MIN_ACTIVE_RMS: f32 = 0.009;
 const CAMPP_SILENCE_RESET_HOPS: u32 = 120; // 1.2 s silence clears stale sidecar score
 
@@ -443,7 +443,7 @@ impl CamppRollingScorer {
             self.filled = (self.filled + n16).min(CAMPP_WINDOW_16K);
             self.active_hops = self.active_hops.saturating_add(1);
             self.silence_hops = 0;
-            if self.filled >= 8_000 && self.active_hops >= CAMPP_SCORE_STRIDE_HOPS {
+            if self.filled >= 4_800 && self.active_hops >= CAMPP_SCORE_STRIDE_HOPS {
                 self.active_hops = 0;
                 let start = CAMPP_WINDOW_16K - self.filled;
                 if let Some(sim) = sc.score_16k(&self.ring_16k[start..], tgt) {

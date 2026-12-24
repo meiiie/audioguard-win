@@ -37,6 +37,7 @@ pub struct SettingsModel {
     pub has_p47_b1: bool,
     pub has_voiceprint: bool,
     pub has_campp: bool,
+    pub has_campp_enrolled: bool,
 }
 
 impl Default for SettingsModel {
@@ -52,6 +53,7 @@ impl Default for SettingsModel {
             has_p47_b1: false,
             has_voiceprint: false,
             has_campp: false,
+            has_campp_enrolled: false,
         }
     }
 }
@@ -347,6 +349,7 @@ impl DeckModel {
                 if let Some(next) = self.settings.next_installed_slot(self.control.model_slot) {
                     self.control.model_slot = next;
                     self.settings.prefs.model_slot = next;
+                    self.settings.prefs.model_slot_explicit = true;
                     effects.push(DeckEffect::PersistPrefs);
                     self.commit_control(show_hud, effects);
                 } else {
@@ -417,6 +420,9 @@ impl DeckModel {
         let vi = self.lang == Lang::Vi;
         if ok {
             self.settings.has_voiceprint = true;
+            if self.settings.has_campp {
+                self.settings.has_campp_enrolled = true;
+            }
             self.control.vp_seq = self.control.vp_seq.wrapping_add(1).max(1);
             self.control.voice_lock = true;
             self.settings.prefs.voice_lock = true;

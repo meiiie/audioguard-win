@@ -23,7 +23,9 @@ use crate::dsp::{DenoiserBackend, HopOptions, SPECTRUM_BANDS, compute_37_bands, 
 use crate::infra::campp_sidecar::{CamppRollingScorer, CamppSidecar, load_campp_embedding};
 use crate::infra::eqapo::{query_default_mic_name, resolve_wavein_device_id};
 use crate::infra::ipc_store::read_voiceprint;
-use crate::infra::model_paths::{load_backend_for_slot, probe_model_inventory};
+use crate::infra::model_paths::{
+    discover_models_dir_for_slot, load_backend_for_slot, probe_model_inventory,
+};
 use crate::infra::win_audio_io::WaveInSession;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,8 +130,10 @@ impl LiveMicMonitor {
         };
         let inv = probe_model_inventory(Some(&app_dir));
         let has_vp = read_voiceprint(&ipc_dir).is_some();
+        let has_models = discover_models_dir_for_slot(MODEL_SLOT_STOCK, Some(&app_dir)).is_some();
         let init_snap = LiveMicSnapshot {
             mic_name,
+            has_engine: has_models,
             has_h4_models: inv.has_h4,
             has_p47_c1: inv.has_p47_c1,
             has_p47_b1: inv.has_p47_b1,
@@ -503,8 +507,6 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
         .as_ref()
         .map_or(MODEL_SLOT_STOCK, DenoiserBackend::slot);
     let inv = probe_model_inventory(Some(&app_dir));
-    let campp = CamppSidecar::try_load(&app_dir);
-    let campp_target = load_campp_embedding(&ipc_dir);
     if let Ok(mut g) = shared.snap.lock() {
         g.has_engine = engine.is_some();
         g.active_slot = loaded_slot;
@@ -512,6 +514,10 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
         g.has_p47_c1 = inv.has_p47_c1;
         g.has_p47_b1 = inv.has_p47_b1;
         g.has_voiceprint = init_vp.is_some();
+    }
+    let campp = CamppSidecar::try_load(&app_dir);
+    let campp_target = load_campp_embedding(&ipc_dir);
+    if let Ok(mut g) = shared.snap.lock() {
         g.has_campp = campp.is_some();
     }
     let mut ctx = WorkerCtx {

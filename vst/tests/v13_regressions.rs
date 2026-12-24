@@ -315,3 +315,213 @@ fn campp_sidecar_loads_real_dll_and_separates_vivos_same_gender() {
         "all 5 same-gender VIVOS males must stay below 0.36, got {max_imp:.4}"
     );
 }
+
+fn upsample_16k_to_48k_linear(pcm_16k: &[f32]) -> Vec<f32> {
+    if pcm_16k.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(pcm_16k.len() * 3);
+    for i in 0..pcm_16k.len() - 1 {
+        let a = pcm_16k[i];
+        let b = pcm_16k[i + 1];
+        out.push(a);
+        out.push(a + (b - a) * (1.0 / 3.0));
+        out.push(a + (b - a) * (2.0 / 3.0));
+    }
+    out
+}
+
+#[test]
+fn fresh_install_defaults_enable_strict_gate_and_pick_best_model_slot() {
+    use audioguard_vst::domain::{
+        AppPrefs, LiveControlState, MODEL_SLOT_H4_BETA, MODEL_SLOT_P47_C1, MODEL_SLOT_STOCK,
+    };
+    use audioguard_vst::infra::model_paths::ModelInventory;
+
+    let prefs = AppPrefs::default();
+    let ctrl = LiveControlState::default();
+    assert!(prefs.cough_guard);
+    assert!(prefs.strict_gate);
+    assert!(!prefs.voice_lock);
+    assert!(!prefs.model_slot_explicit);
+    assert!(ctrl.enabled && !ctrl.muted && ctrl.cough_guard && ctrl.strict_gate);
+    assert_eq!(ctrl.mode, 1);
+    assert!((ctrl.att_db() - 100.0).abs() < 0.1);
+
+    assert_eq!(
+        ModelInventory {
+            has_h4: false,
+            has_p47_c1: false,
+            has_p47_b1: false
+        }
+        .best_slot(),
+        MODEL_SLOT_STOCK
+    );
+    assert_eq!(
+        ModelInventory {
+            has_h4: true,
+            has_p47_c1: false,
+            has_p47_b1: false
+        }
+        .best_slot(),
+        MODEL_SLOT_H4_BETA
+    );
+    assert_eq!(
+        ModelInventory {
+            has_h4: true,
+            has_p47_c1: true,
+            has_p47_b1: true
+        }
+        .best_slot(),
+        MODEL_SLOT_P47_C1
+    );
+}
+
+fn load_vivos_prefix(vivos: &Path, prefix: &str, idx: usize) -> Option<Vec<f32>> {
+    let mut files: Vec<_> = std::fs::read_dir(vivos)
+        .ok()?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".wav"))
+        })
+        .collect();
+    files.sort();
+    read_pcm16_wav_mono(files.get(idx)?)
+}
+
+fn stream_clip_over_ipc(
+    scorer: &mut audioguard_vst::infra::campp_sidecar::CamppRollingScorer,
+    sidecar: &audioguard_vst::infra::campp_sidecar::CamppSidecar,
+    target: &[f32],
+    tmp: &Path,
+    base_ctrl: audioguard_vst::domain::LiveControlState,
+    proc: &mut audioguard_vst::dsp::VstProcessor,
+    pcm: &[f32],
+) -> f64 {
+    use audioguard_vst::infra::ipc_store::read_control;
+    scorer.reset();
+    let n_hops = (pcm.len() / HOP).min(280);
+    let (mut in_e, mut out_e) = (0.0f64, 0.0f64);
+    let (zeros, mut out_l, mut out_r) = ([0.0f32; HOP], [0.0f32; HOP], [0.0f32; HOP]);
+    let mut locked_start = None;
+    for h in 0..n_hops {
+        let mut fr = [0.0f32; HOP];
+        fr.copy_from_slice(&pcm[h * HOP..(h + 1) * HOP]);
+        let cur_ctrl = read_control(tmp).unwrap_or(base_ctrl);
+        let sim = scorer.push_hop_48k(&fr, Some(sidecar), Some(target), tmp, cur_ctrl);
+        if sim.is_some() && locked_start.is_none() {
+            locked_start = Some(h + 25); // allow 1 IPC poll (30 ms) + smooth gate ramp (250 ms)
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        } else if h > 0 && h % 20 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(45));
+        }
+        proc.process_stereo(&fr, Some(&zeros), &mut out_l, Some(&mut out_r), false);
+        if let Some(st) = locked_start
+            && h >= st
+        {
+            in_e += fr.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>();
+            out_e += out_l
+                .iter()
+                .map(|&v| f64::from(v) * f64::from(v))
+                .sum::<f64>();
+        }
+    }
+    10.0 * ((out_e + 1e-12) / (in_e + 1e-12)).log10()
+}
+
+#[test]
+fn e2e_campp_rolling_scorer_drives_live_vst_processor_over_ipc() {
+    use audioguard_vst::domain::LiveControlState;
+    use audioguard_vst::dsp::VstProcessor;
+    use audioguard_vst::infra::campp_sidecar::{
+        CamppRollingScorer, CamppSidecar, load_campp_embedding, save_campp_embedding,
+    };
+    use audioguard_vst::infra::ipc_store::{VstIpcWatcher, read_control, write_control};
+
+    let (Some(ll), Some(sidecar)) = (stock_ll_dir(), CamppSidecar::try_load(Path::new("..")))
+    else {
+        return;
+    };
+    let vivos = Path::new("../assets/vivos");
+    if !vivos.is_dir() {
+        return;
+    }
+
+    let mut enr16 = load_vivos_prefix(vivos, "VIVOSDEV01_", 0).expect("enr0");
+    enr16.extend(load_vivos_prefix(vivos, "VIVOSDEV01_", 1).expect("enr1"));
+    let target = sidecar.extract_16k(&enr16).expect("target emb");
+    let tgt48 = upsample_16k_to_48k_linear(&load_vivos_prefix(vivos, "VIVOSDEV01_", 2).expect("t"));
+    let imp48 = upsample_16k_to_48k_linear(&load_vivos_prefix(vivos, "VIVOSDEV02_", 0).expect("i"));
+
+    let tmp = std::env::temp_dir().join(format!("ag_e2e_campp_ipc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("create tmp ipc");
+    save_campp_embedding(&tmp, &target).expect("save campp");
+    let reloaded = load_campp_embedding(&tmp).expect("reload campp");
+
+    // SAFETY: isolated test temp directory before starting VstIpcWatcher.
+    unsafe { std::env::set_var("AUDIOGUARD_IPC_DIR", &tmp) };
+    let base_ctrl = LiveControlState {
+        seq: 1,
+        mode: 0,
+        cough_guard: false,
+        strict_gate: false,
+        voice_lock: true,
+        vp_seq: 1,
+        ..LiveControlState::default()
+    };
+    write_control(base_ctrl, &tmp).expect("seed ctrl");
+
+    let mut proc = VstProcessor::with_models_dir(ll).expect("load VstProcessor");
+    proc.set_block_size(HOP);
+    proc.bridge().apply_live_control(base_ctrl);
+    let mut watcher = VstIpcWatcher::default();
+    watcher.start(proc.bridge());
+
+    let mut scorer = CamppRollingScorer::new();
+    let tgt_db = stream_clip_over_ipc(
+        &mut scorer,
+        &sidecar,
+        &reloaded,
+        &tmp,
+        base_ctrl,
+        &mut proc,
+        &tgt48,
+    );
+    let imp_db = stream_clip_over_ipc(
+        &mut scorer,
+        &sidecar,
+        &reloaded,
+        &tmp,
+        base_ctrl,
+        &mut proc,
+        &imp48,
+    );
+    let silent = [0.0f32; HOP];
+    for _ in 0..135 {
+        let cur = read_control(&tmp).unwrap_or(base_ctrl);
+        let _ = scorer.push_hop_48k(&silent, Some(&sidecar), Some(&reloaded), &tmp, cur);
+    }
+    let cleared = read_control(&tmp).expect("read cleared ctrl");
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    eprintln!(
+        "E2E Live Rolling CAM++ <-> VstIpcWatcher <-> VstProcessor: target={tgt_db:.2} dB, same-male={imp_db:.2} dB, cleared_q8={}",
+        cleared.ext_voice_sim_q8
+    );
+    assert!(
+        tgt_db > -2.5,
+        "Live E2E target must be preserved (>-2.5 dB), got {tgt_db:.2} dB"
+    );
+    assert!(
+        imp_db < -18.0,
+        "Live E2E same-gender male must be crushed (<-18 dB), got {imp_db:.2} dB"
+    );
+    assert_eq!(
+        cleared.ext_voice_sim_q8, 0,
+        "Silence must clear ext_voice_sim_q8 back to 0"
+    );
+}

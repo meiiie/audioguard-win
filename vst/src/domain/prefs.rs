@@ -324,6 +324,7 @@ pub struct AppPrefs {
     pub strict_gate: bool,
     pub voice_lock: bool,
     pub model_slot: u8,
+    pub model_slot_explicit: bool,
     pub mic_device: String,
     pub autostart: bool,
 }
@@ -344,9 +345,10 @@ impl Default for AppPrefs {
             dictate_gesture: DictateGesturePref::Hybrid,
             dictate_hud: true,
             cough_guard: true,
-            strict_gate: false,
+            strict_gate: true,
             voice_lock: false,
             model_slot: 0,
+            model_slot_explicit: false,
             mic_device: String::new(),
             autostart: true,
         }
@@ -442,11 +444,12 @@ impl AppPrefs {
             }
             "dictate_hud" => self.dictate_hud = parse_bool(val, true),
             "cough_guard" => self.cough_guard = parse_bool(val, true),
-            "strict_gate" => self.strict_gate = parse_bool(val, false),
+            "strict_gate" => self.strict_gate = parse_bool(val, true),
             "voice_lock" => self.voice_lock = parse_bool(val, false),
             "model_slot" => {
                 if let Ok(n) = val.parse::<u8>() {
                     self.model_slot = n.min(MODEL_SLOT_MAX);
+                    self.model_slot_explicit = true;
                 }
             }
             "mic_device" => self.mic_device = val.to_string(),
@@ -493,6 +496,8 @@ mod tests {
         assert_eq!(legacy.lang, Some(Lang::En));
         assert_eq!(legacy.theme, Some(ThemePref::Dark));
         assert!(legacy.cough_guard);
+        assert!(legacy.strict_gate);
+        assert!(!legacy.model_slot_explicit);
         assert_eq!(legacy.dictate_engine, DictateEnginePref::ZipformerVi);
 
         let mut p = AppPrefs::default();
