@@ -140,7 +140,7 @@ if (-not $SkipRegistry) {
 
 # 5. Remove IPC files (unless -KeepIpcState)
 if (-not $KeepIpcState -and (Test-Path -LiteralPath $IpcDir)) {
-    foreach ($f in 'live_state.bin', 'live_state.bin.tmp', 'live_telemetry.bin', 'live_telemetry.bin.tmp') {
+    foreach ($f in 'live_state.bin', 'live_state.bin.tmp', 'live_telemetry.bin', 'live_telemetry.bin.tmp', 'voiceprint_vst.bin', 'campp_voiceprint.bin') {
         $p = Join-Path $IpcDir $f
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
     }

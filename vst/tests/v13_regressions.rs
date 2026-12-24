@@ -307,12 +307,180 @@ fn campp_sidecar_loads_real_dll_and_separates_vivos_same_gender() {
         "Rust CAM++ Sidecar live DLL: target min={min_tgt:.4} ({tgt_scores:?}) vs same-gender male max={max_imp:.4} ({same_male_scores:?})"
     );
     assert!(
-        min_tgt > 0.46,
-        "target VIVOSDEV01 cosine must exceed 0.46, got {min_tgt:.4}"
+        min_tgt > 0.52,
+        "target VIVOSDEV01 cosine must exceed 0.52, got {min_tgt:.4}"
     );
     assert!(
-        max_imp < 0.36,
-        "all 5 same-gender VIVOS males must stay below 0.36, got {max_imp:.4}"
+        max_imp < 0.42,
+        "all 5 same-gender VIVOS males must stay below 0.42, got {max_imp:.4}"
+    );
+}
+
+#[test]
+fn campp_sidecar_loads_real_dll_and_separates_vivos_same_gender_female() {
+    let root = Path::new("..");
+    let Some(sidecar) = audioguard_vst::infra::campp_sidecar::CamppSidecar::try_load(root) else {
+        return;
+    };
+    let vivos = root.join("assets").join("vivos");
+    if !vivos.is_dir() {
+        return;
+    }
+    let mut f_enr = load_vivos_prefix(&vivos, "VIVOSDEV15_", 0).expect("VIVOSDEV15 clip 0");
+    f_enr.extend(load_vivos_prefix(&vivos, "VIVOSDEV15_", 1).expect("VIVOSDEV15 clip 1"));
+    f_enr.extend(load_vivos_prefix(&vivos, "VIVOSDEV15_", 2).expect("VIVOSDEV15 clip 2"));
+    let f_enr48 = upsample_16k_to_48k_linear(&f_enr);
+    let f_target = sidecar
+        .extract_48k(&f_enr48)
+        .expect("extract female target CAM++ 192D");
+    let mut f_tgt_scores = Vec::new();
+    for i in 3..7 {
+        if let Some(w) = load_vivos_prefix(&vivos, "VIVOSDEV15_", i) {
+            f_tgt_scores.push(sidecar.score_16k(&w, &f_target).expect("score female self"));
+        }
+    }
+    let mut same_fem_scores = Vec::new();
+    for spk in [
+        "VIVOSDEV07_",
+        "VIVOSDEV13_",
+        "VIVOSDEV14_",
+        "VIVOSDEV16_",
+        "VIVOSDEV17_",
+    ] {
+        if let Some(w) = load_vivos_prefix(&vivos, spk, 2) {
+            same_fem_scores.push((
+                spk,
+                sidecar.score_16k(&w, &f_target).expect("score female imp"),
+            ));
+        }
+    }
+    let f_min_tgt = f_tgt_scores.iter().copied().fold(f32::INFINITY, f32::min);
+    let f_max_imp = same_fem_scores
+        .iter()
+        .map(|(_, s)| *s)
+        .fold(f32::NEG_INFINITY, f32::max);
+    eprintln!(
+        "Rust CAM++ Sidecar Female: target min={f_min_tgt:.4} ({f_tgt_scores:?}) vs same-gender female max={f_max_imp:.4} ({same_fem_scores:?})"
+    );
+    assert!(
+        f_min_tgt > 0.50,
+        "female target VIVOSDEV15 cosine must exceed 0.50, got {f_min_tgt:.4}"
+    );
+    assert!(
+        f_max_imp < 0.44,
+        "all 5 same-gender VIVOS females must stay below 0.44, got {f_max_imp:.4}"
+    );
+}
+
+#[test]
+fn female_speech_235hz_does_not_bypass_voicelock_in_p47_universal() {
+    let (Some(ll), Some(p47_dir)) = (stock_ll_dir(), p47_c1_dir()) else {
+        return;
+    };
+    let mut p47 = P47Engine::load(ll, p47_dir).expect("load P47Engine");
+    // Synthesize natural tonal female speech around 235 Hz (varying pitch 210..265 Hz per syllable)
+    let mut speech_frames = Vec::with_capacity(140);
+    for h in 0..140usize {
+        let fr: Frame = std::array::from_fn(|i| {
+            let t = (h * HOP + i) as f32 / 48_000.0;
+            let f0 = 235.0 + 32.0 * (std::f32::consts::TAU * 2.7 * t).sin();
+            let env = 0.75 + 0.25 * (std::f32::consts::TAU * 4.5 * t).sin();
+            let mut s = 0.0f32;
+            for k in 1..=5u32 {
+                s += (0.20 / k as f32) * (std::f32::consts::TAU * f0 * k as f32 * t).sin();
+            }
+            s * env
+        });
+        speech_frames.push(fr);
+    }
+    let opts = HopOptions {
+        mode: ShieldMode::Universal,
+        mix: 1.0,
+        att_lim_db: 100.0,
+        cough_guard: true,
+        strict_gate: true,
+        voice_lock: true,
+        ext_voice_sim: Some(0.18), // Definite impostor
+    };
+    let mut out = Vec::with_capacity(speech_frames.len());
+    for fr in &speech_frames {
+        out.push(p47.process_hop_opts(fr, opts).frame);
+    }
+    let delta_db = 10.0
+        * ((frame_energy(&out[35..]) + 1e-12) / (frame_energy(&speech_frames[35..]) + 1e-12))
+            .log10();
+    assert!(
+        delta_db < -20.0,
+        "235 Hz female spoken impostor must NEVER trip singing router and bypass VoiceLock, got {delta_db:.2} dB"
+    );
+}
+
+#[test]
+fn campp_rolling_scorer_unlocks_female_owner_through_32db_post_apo_attenuation() {
+    use audioguard_vst::domain::LiveControlState;
+    use audioguard_vst::infra::campp_sidecar::{CamppRollingScorer, CamppSidecar};
+
+    let Some(sidecar) = CamppSidecar::try_load(Path::new("..")) else {
+        return;
+    };
+    let vivos = Path::new("../assets/vivos");
+    if !vivos.is_dir() {
+        return;
+    }
+    let mut f_enr = load_vivos_prefix(vivos, "VIVOSDEV15_", 0).expect("f0");
+    f_enr.extend(load_vivos_prefix(vivos, "VIVOSDEV15_", 1).expect("f1"));
+    f_enr.extend(load_vivos_prefix(vivos, "VIVOSDEV15_", 2).expect("f2"));
+    let target = sidecar
+        .extract_48k(&upsample_16k_to_48k_linear(&f_enr))
+        .expect("female target emb");
+    let imp48 = upsample_16k_to_48k_linear(&load_vivos_prefix(vivos, "VIVOSDEV14_", 2).expect("i"));
+    let own48 = upsample_16k_to_48k_linear(&load_vivos_prefix(vivos, "VIVOSDEV15_", 3).expect("o"));
+
+    let tmp = std::env::temp_dir().join(format!("ag_post_apo_unlock_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ctrl = LiveControlState {
+        seq: 1,
+        enabled: true,
+        muted: false,
+        voice_lock: true,
+        ..LiveControlState::default()
+    };
+    let mut scorer = CamppRollingScorer::new();
+    // 1. Feed female impostor until locked (< 0.42)
+    let mut locked_sim = 1.0f32;
+    for h in 0..(imp48.len() / HOP).min(150) {
+        let mut fr = [0.0f32; HOP];
+        fr.copy_from_slice(&imp48[h * HOP..(h + 1) * HOP]);
+        if let Some(s) = scorer.push_hop_48k(&fr, Some(&sidecar), Some(&target), &tmp, ctrl) {
+            locked_sim = s;
+        }
+    }
+    assert!(
+        locked_sim < 0.42,
+        "same-gender female impostor must lock below 0.42, got {locked_sim:.4}"
+    );
+    // 2. Now feed -32 dB (0.025x) 16-bit quantized post-APO female owner speech -> MUST unlock!
+    let mut unlocked_sim = 0.0f32;
+    for h in 0..(own48.len() / HOP).min(180) {
+        let mut fr = [0.0f32; HOP];
+        for i in 0..HOP {
+            let q = (own48[h * HOP + i] * 0.025 * 32767.0)
+                .clamp(-32767.0, 32767.0)
+                .round()
+                / 32768.0;
+            fr[i] = q;
+        }
+        if let Some(s) = scorer.push_hop_48k(&fr, Some(&sidecar), Some(&target), &tmp, ctrl) {
+            unlocked_sim = unlocked_sim.max(s);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    eprintln!(
+        "Closed-loop post-APO -32 dB Female unlock: locked_sim={locked_sim:.4} -> unlocked_sim={unlocked_sim:.4}"
+    );
+    assert!(
+        unlocked_sim >= 0.50,
+        "female owner must unlock (>=0.50) even through -32 dB post-APO attenuation, got {unlocked_sim:.4}"
     );
 }
 

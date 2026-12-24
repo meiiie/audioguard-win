@@ -276,7 +276,7 @@ impl Dfn3Engine {
 
         let cough_active = if (opts.cough_guard || opts.strict_gate) && mix_c > 0.01 {
             self.cough_guard
-                .process_frame_ext(input, &mut enhanced, opts.strict_gate)
+                .process_frame_with_raw(input, &raw_spec, &mut enhanced, opts.strict_gate)
                 .1
         } else {
             false

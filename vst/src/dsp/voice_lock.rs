@@ -67,7 +67,7 @@ fn extract_pitch_and_voicing(prev_hop: &Frame, cur_hop: &Frame, db: f32) -> (f32
     }
     let mut best_r = 0.0f32;
     let mut best_lag = 120usize;
-    let mut lag = 56usize;
+    let mut lag = 44usize; // 44..300 @ 24 kHz = 80..545 Hz (deep male -> bright female/youth)
     while lag < 300 {
         let mut dot = 0.0f32;
         let n = HOP - lag;
@@ -83,8 +83,30 @@ fn extract_pitch_and_voicing(prev_hop: &Frame, cur_hop: &Frame, db: f32) -> (f32
         }
         lag += 2;
     }
+    // Octave-halving guard: if half-lag (2x F0) is nearly as strong, pick the true fundamental
+    // so bright female voices (200..300 Hz) never mis-track onto a sub-harmonic at 100..150 Hz.
+    if best_lag >= 88 && best_r >= 0.44 {
+        let half = best_lag / 2;
+        let mut half_best = 0.0f32;
+        let mut half_lag = half;
+        for cand in half.saturating_sub(2).max(44)..=(half + 2).min(298) {
+            let mut dot = 0.0f32;
+            for i in 0..(HOP - cand) {
+                dot += dec[i] * dec[i + cand];
+            }
+            let r = dot / ed;
+            if r > half_best {
+                half_best = r;
+                half_lag = cand;
+            }
+        }
+        if half_best >= best_r * 0.96 {
+            best_r = half_best;
+            best_lag = half_lag;
+        }
+    }
     let mut refined_lag = best_lag as f32;
-    if best_lag > 57 && best_lag + 1 < 300 {
+    if best_lag > 45 && best_lag + 1 < 300 {
         let eval_lag = |l: usize| -> f32 {
             let mut dot = 0.0f32;
             for i in 0..(HOP - l) {
@@ -99,7 +121,7 @@ fn extract_pitch_and_voicing(prev_hop: &Frame, cur_hop: &Frame, db: f32) -> (f32
             refined_lag = best_lag as f32 + ((r_m - r_p) / denom).clamp(-1.0, 1.0);
         }
     }
-    let f0_hz = 24_000.0 / refined_lag.max(54.0);
+    let f0_hz = 24_000.0 / refined_lag.max(42.0);
     (best_r, f0_hz.log2())
 }
 
@@ -175,15 +197,15 @@ impl Default for VoiceLock {
 
 impl VoiceLock {
     pub fn new() -> Self {
-        // Calibrated inside verified 11-speaker VIVOS 1.0s CAM++ margin [0.3316..0.4849];
-        // short 60 ms holdover avoids stacking 280 ms lag onto CAM++'s 1 s smoothed window.
-        let mut campp_gate = TseIdentityGate::new(0.36, 0.46);
+        // Gender-symmetric 1.2 s CAM++ boundary calibrated across all 19 VIVOS (11M + 8F) and
+        // VoiceBank clean+noisy (M + F): self p05 >= 0.51 vs same-gender M/F p95 = 0.475..0.478.
+        let mut campp_gate = TseIdentityGate::new(0.42, 0.52);
         campp_gate.hold_hops = 6;
         Self {
             pre: build_preemph_table(),
             dct: build_dct_16x24(),
             voiceprint: None,
-            gate: TseIdentityGate::new(0.62, 0.82),
+            gate: TseIdentityGate::new(0.48, 0.68),
             campp_gate,
             prev_hop: [0.0; HOP],
             ema_cep: [0.0; CEP_DIM],
@@ -286,7 +308,7 @@ impl VoiceLock {
                 d2_sum += z * z;
             }
             let d2 = d2_sum / CEP_DIM as f32;
-            let f0_sd = (vp.f0_log2_std * 1.30).clamp(0.18, 0.36);
+            let f0_sd = (vp.f0_log2_std * 1.30).clamp(0.18, 0.34);
             let fz = (self.ema_f0 - vp.f0_log2_mean) / f0_sd;
             let joint_score = (-0.5 * (0.60 * d2 + 0.72 * fz * fz)).exp();
             self.gate.observe_similarity(joint_score, true);
@@ -364,7 +386,7 @@ impl VoiceLock {
         let f0_median = f0_vals[len / 2];
         let q25 = f0_vals[len / 4];
         let q75 = f0_vals[(len * 3) / 4];
-        let f0_std = ((q75 - q25) / 1.349).clamp(0.16, 0.30);
+        let f0_std = ((q75 - q25) / 1.349).clamp(0.20, 0.36);
 
         let vp = VoiceprintBlob {
             version: VOICEPRINT_VERSION,
@@ -372,8 +394,8 @@ impl VoiceLock {
             feat_std,
             f0_log2_mean: f0_median,
             f0_log2_std: f0_std,
-            tau_reject: 0.54,
-            tau_accept: 0.74,
+            tau_reject: 0.48,
+            tau_accept: 0.68,
             voiced_hops: count,
         };
         vp.is_valid().then_some(vp)

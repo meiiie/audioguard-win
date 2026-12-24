@@ -12,6 +12,8 @@
 use audio_core::{Frame, HOP};
 use df::Complex32 as C;
 
+use super::micro_sed::MicroSed;
+
 const SPEC_BINS: usize = HOP + 1;
 const FLAT_LO: usize = 6; // 300 Hz
 const FLAT_HI: usize = 120; // 6000 Hz
@@ -33,11 +35,14 @@ struct FrameMetrics {
 }
 
 pub struct CoughGuard {
+    sed: MicroSed,
     prev_hop: Frame,
     prev_mag: [f32; FLAT_N],
     env_db: f32,
     voiced_ttl: u8,
     aper_streak: u8,
+    sed_imp_streak: u8,
+    sed_str_streak: u8,
     cough_hold: u8,
     strict_burst_score: f32,
     was_valley: bool,
@@ -53,11 +58,14 @@ impl Default for CoughGuard {
 impl CoughGuard {
     pub fn new() -> Self {
         Self {
+            sed: MicroSed::new(),
             prev_hop: [0.0; HOP],
             prev_mag: [0.0; FLAT_N],
             env_db: -55.0,
             voiced_ttl: 0,
             aper_streak: 0,
+            sed_imp_streak: 0,
+            sed_str_streak: 0,
             cough_hold: 0,
             strict_burst_score: 0.0,
             was_valley: true,
@@ -66,11 +74,14 @@ impl CoughGuard {
     }
 
     pub fn reset(&mut self) {
+        self.sed.reset();
         self.prev_hop.fill(0.0);
         self.prev_mag.fill(0.0);
         self.env_db = -55.0;
         self.voiced_ttl = 0;
         self.aper_streak = 0;
+        self.sed_imp_streak = 0;
+        self.sed_str_streak = 0;
         self.cough_hold = 0;
         self.strict_burst_score = 0.0;
         self.was_valley = true;
@@ -193,9 +204,9 @@ impl CoughGuard {
         }
 
         let is_breathy_snore = m.db > -41.0
-            && m.best_r < 0.43
-            && m.flat >= 0.025
-            && (m.chest_ratio >= 0.22 || m.mid_ratio >= 0.20);
+            && m.best_r < 0.36
+            && m.flat >= 0.032
+            && (m.chest_ratio >= 0.24 || m.mid_ratio >= 0.22);
         let is_shrill_cry =
             m.db > -36.0 && m.hi_r >= 0.48 && m.hi_r > m.best_r + 0.08 && m.mid_ratio >= 0.25;
         let is_staccato_laugh =
@@ -219,10 +230,70 @@ impl CoughGuard {
         enhanced: &mut [C; SPEC_BINS],
         strict_gate: bool,
     ) -> (f32, bool) {
+        self.process_frame_inner(input, None, enhanced, strict_gate)
+    }
+
+    /// Full entry point with pre-denoiser `raw_spec` feeding embedded causal `MicroSED` (`GRU-48`).
+    pub fn process_frame_with_raw(
+        &mut self,
+        input: &Frame,
+        raw_spec: &[C; SPEC_BINS],
+        enhanced: &mut [C; SPEC_BINS],
+        strict_gate: bool,
+    ) -> (f32, bool) {
+        self.process_frame_inner(input, Some(raw_spec), enhanced, strict_gate)
+    }
+
+    fn eval_micro_sed(
+        &mut self,
+        input: &Frame,
+        raw_spec: Option<&[C; SPEC_BINS]>,
+        m: FrameMetrics,
+        strict_gate: bool,
+    ) -> (bool, bool, bool) {
+        let (p_imp, p_str, sed_db) = if let Some(rs) = raw_spec {
+            self.sed.step(input, rs)
+        } else {
+            (0.0, 0.0, m.db)
+        };
+        let sed_active = sed_db > -40.0;
+        let sed_imp_frame = sed_active && p_imp >= 0.60;
+        let sed_str_frame = strict_gate
+            && sed_active
+            && ((p_str >= 0.78 && !(m.best_r >= 0.55 && m.flat < 0.015)) || p_str >= 0.94);
+        self.sed_imp_streak = if sed_imp_frame {
+            self.sed_imp_streak.saturating_add(1).min(20)
+        } else {
+            self.sed_imp_streak.saturating_sub(1)
+        };
+        self.sed_str_streak = if sed_str_frame {
+            self.sed_str_streak.saturating_add(1).min(20)
+        } else {
+            self.sed_str_streak.saturating_sub(1)
+        };
+        let sed_imp_trigger =
+            (sed_active && p_imp >= 0.78) || (sed_imp_frame && self.sed_imp_streak >= 2);
+        let sed_str_trigger = (strict_gate && sed_active && p_str >= 0.95 && m.best_r < 0.52)
+            || (sed_str_frame && self.sed_str_streak >= 3);
+        let sed_clear = p_imp < 0.45 && (!strict_gate || p_str < 0.65);
+        (sed_imp_trigger, sed_str_trigger, sed_clear)
+    }
+
+    fn process_frame_inner(
+        &mut self,
+        input: &Frame,
+        raw_spec: Option<&[C; SPEC_BINS]>,
+        enhanced: &mut [C; SPEC_BINS],
+        strict_gate: bool,
+    ) -> (f32, bool) {
         let m = self.extract_metrics(input, enhanced);
         let onset_db = m.db - self.env_db;
         let env_alpha = if m.db > self.env_db { 0.06 } else { 0.038 };
         self.env_db += (m.db - self.env_db) * env_alpha;
+
+        // 0. Embedded pure-Rust causal MicroSED (13K params, ~12 us/hop) on unmodified raw_spec.
+        let (sed_imp_trigger, sed_str_trigger, sed_clear) =
+            self.eval_micro_sed(input, raw_spec, m, strict_gate);
 
         // 1. Optional Branch C — Strict non-speech vocalization gate (laughter/snoring/breath/cry)
         let (strict_hit, is_shrill_cry) = if strict_gate {
@@ -233,12 +304,13 @@ impl CoughGuard {
         };
 
         // 2. Voiced speech/singing protection (high periodicity + tonal spectrum)
-        let is_clean_voiced = m.db > -44.0 && m.best_r >= 0.48 && m.flat < 0.018 && !is_shrill_cry;
+        let is_clean_voiced =
+            m.db > -44.0 && m.best_r >= 0.48 && m.flat < 0.018 && !is_shrill_cry && sed_clear;
         if is_clean_voiced {
-            if self.cough_hold == 0 || (strict_gate && !strict_hit) {
+            if self.cough_hold == 0 || (strict_gate && !strict_hit && !sed_str_trigger) {
                 self.voiced_ttl = if strict_gate { 18 } else { 20 };
                 self.aper_streak = 0;
-                if strict_gate && !strict_hit {
+                if strict_gate && !strict_hit && !sed_str_trigger {
                     self.cough_hold = 0;
                 }
             }
@@ -282,7 +354,11 @@ impl CoughGuard {
                 || (strict_gate && is_shrill_cry && self.aper_streak >= 4)
                 || (strict_gate && strict_hit && self.aper_streak >= 7);
 
-        if quiet_ctx_trigger || mid_speech_override {
+        if sed_imp_trigger {
+            self.cough_hold = self.cough_hold.max(22);
+        } else if sed_str_trigger {
+            self.cough_hold = self.cough_hold.max(18);
+        } else if quiet_ctx_trigger || mid_speech_override {
             self.cough_hold = if strict_gate && !std_hit { 18 } else { 24 };
         } else if self.cough_hold > 0 {
             self.cough_hold -= 1;

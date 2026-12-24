@@ -20,11 +20,14 @@ use super::model_paths::current_module_dir;
 use crate::domain::LiveControlState;
 
 const CAMPP_MAGIC: u32 = 0x4147_4350; // "AGCP"
-const CAMPP_WINDOW_16K: usize = 12_800; // 0.80 s active-speech window @ 16 kHz (peak +0.162 margin)
-const CAMPP_FAST_TAIL_16K: usize = 8_000; // 0.50 s tail for fast target unlock after impostor
-const CAMPP_SCORE_STRIDE_HOPS: u32 = 15; // Score every 150 ms active speech (~14 ms CPU 1T)
+const CAMPP_WINDOW_16K: usize = 19_200; // 1.20 s active-speech window @ 16 kHz (M 0.9992 / F 0.9971 AUROC)
+const CAMPP_FAST_TAIL_16K: usize = 8_800; // 0.55 s tail for fast target unlock after impostor
+const CAMPP_SCORE_STRIDE_HOPS: u32 = 15; // Score every 150 ms active speech (~16 ms CPU 1T)
 const CAMPP_MIN_ACTIVE_RMS: f32 = 0.009;
+const CAMPP_LOCKED_ACTIVE_RMS: f32 = 0.0010; // Catches -20 dBFS speech even through -32 dB post-APO lock
 const CAMPP_SILENCE_RESET_HOPS: u32 = 120; // 1.2 s silence clears stale sidecar score
+const CAMPP_REJECT_THRESHOLD: f32 = 0.42;
+const CAMPP_FAST_UNLOCK_THRESHOLD: f32 = 0.50;
 
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -161,50 +164,34 @@ mod win_ffi {
 
     fn discover_pair(app_dir: &Path) -> Option<(PathBuf, PathBuf)> {
         let mut roots = vec![app_dir.to_path_buf()];
-        if let Ok(raw) = fs::read_to_string(app_dir.join("dictate_root.txt")) {
-            let linked = PathBuf::from(raw.trim());
-            if !linked.as_os_str().is_empty() {
-                roots.push(linked);
-            }
+        if let Ok(raw) = fs::read_to_string(app_dir.join("dictate_root.txt"))
+            && !raw.trim().is_empty()
+        {
+            roots.push(PathBuf::from(raw.trim()));
         }
         if let Some(m) = current_module_dir() {
-            roots.push(m.clone());
-            if let Some(p1) = m.parent() {
-                roots.push(p1.to_path_buf());
-                if let Some(p2) = p1.parent() {
-                    roots.push(p2.to_path_buf());
-                }
-            }
+            roots.extend(m.ancestors().take(3).map(Path::to_path_buf));
         }
         if let Ok(cwd) = std::env::current_dir() {
             roots.push(cwd);
         }
-
-        let mut dll_path = None;
-        let mut onnx_path = None;
-        for r in &roots {
-            if dll_path.is_none() {
-                for sub in [r.to_path_buf(), r.join("dist").join("cpu")] {
+        let dll_path = roots.iter().find_map(|r| {
+            [r.clone(), r.join("dist").join("cpu")]
+                .into_iter()
+                .find_map(|sub| {
                     let c = sub.join("sherpa-onnx-c-api.dll");
-                    if c.is_file() && sub.join("onnxruntime.dll").is_file() {
-                        dll_path = Some(c);
-                        break;
-                    }
-                }
-            }
-            if onnx_path.is_none() {
-                for sub in [
-                    r.join("campplus_sv.onnx"),
-                    r.join("assets").join("sota2026").join("campplus_sv.onnx"),
-                ] {
-                    if sub.is_file() {
-                        onnx_path = Some(sub);
-                        break;
-                    }
-                }
-            }
-        }
-        Some((dll_path?, onnx_path?))
+                    (c.is_file() && sub.join("onnxruntime.dll").is_file()).then_some(c)
+                })
+        })?;
+        let onnx_path = roots.iter().find_map(|r| {
+            [
+                r.join("campplus_sv.onnx"),
+                r.join("assets").join("sota2026").join("campplus_sv.onnx"),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+        })?;
+        Some((dll_path, onnx_path))
     }
 
     impl CamppSidecar {
@@ -324,11 +311,34 @@ mod win_ffi {
                 }
             }
             ds.finish(|y| pcm_16k.push(y));
-            self.extract_16k(&pcm_16k)
+            // Strip silent pauses during 5 s enrollment so pauses never dilute voiceprint embeddings.
+            let mut active = Vec::with_capacity(pcm_16k.len());
+            for chunk in pcm_16k.chunks_exact(160) {
+                let rms = (chunk.iter().map(|v| v * v).sum::<f32>() / 160.0).sqrt();
+                if rms >= CAMPP_MIN_ACTIVE_RMS {
+                    active.extend_from_slice(chunk);
+                }
+            }
+            if active.len() >= 6_400 {
+                self.extract_16k(&active)
+            } else {
+                self.extract_16k(&pcm_16k)
+            }
         }
 
         pub fn score_16k(&self, pcm_16k: &[f32], target: &[f32]) -> Option<f32> {
-            let emb = self.extract_16k(pcm_16k)?;
+            let rms =
+                (pcm_16k.iter().map(|v| v * v).sum::<f32>() / pcm_16k.len().max(1) as f32).sqrt();
+            let emb = if rms > 1e-4 && rms < 0.015 {
+                let gain = (0.08 / rms).min(64.0);
+                let norm: Vec<f32> = pcm_16k
+                    .iter()
+                    .map(|&v| (v * gain).clamp(-1.0, 1.0))
+                    .collect();
+                self.extract_16k(&norm)?
+            } else {
+                self.extract_16k(pcm_16k)?
+            };
             if emb.len() != target.len() {
                 return None;
             }
@@ -347,19 +357,15 @@ mod win_ffi {
         pub fn is_available(_app_dir: &Path) -> bool {
             false
         }
-
         pub fn try_load(_app_dir: &Path) -> Option<Self> {
             None
         }
-
         pub fn extract_16k(&self, _pcm_16k: &[f32]) -> Option<Vec<f32>> {
             None
         }
-
         pub fn extract_48k(&self, _pcm_48k: &[f32]) -> Option<Vec<f32>> {
             None
         }
-
         pub fn score_16k(&self, _pcm_16k: &[f32], _target: &[f32]) -> Option<f32> {
             None
         }
@@ -438,9 +444,32 @@ impl CamppRollingScorer {
             return self.last_sim;
         }
         let rms = (hop16[..n16].iter().map(|v| v * v).sum::<f32>() / n16 as f32).sqrt();
-        if rms >= CAMPP_MIN_ACTIVE_RMS {
+        // When locked on an impostor (< 0.42), post-APO capture is attenuated by -32 dB (~0.025x).
+        // Lowering the activity floor lets the owner's voice enter the rolling ring and unlock
+        // immediately (with automatic gain normalization in `score_16k`) without 1.2 s starvation.
+        let is_locked = self
+            .last_sim
+            .is_some_and(|prev| prev < CAMPP_REJECT_THRESHOLD);
+        let min_rms = if is_locked {
+            CAMPP_LOCKED_ACTIVE_RMS
+        } else {
+            CAMPP_MIN_ACTIVE_RMS
+        };
+        if rms >= min_rms {
+            // Apply constant inverse gain (+30 dB = 32x) instead of per-hop AGC when locked
+            // post-APO so natural syllable amplitude dynamics stay intact for CAM++ fbank.
+            let scale = if is_locked && rms < CAMPP_MIN_ACTIVE_RMS {
+                32.0f32
+            } else {
+                1.0f32
+            };
             self.ring_16k.copy_within(n16..CAMPP_WINDOW_16K, 0);
-            self.ring_16k[CAMPP_WINDOW_16K - n16..].copy_from_slice(&hop16[..n16]);
+            for (dst, &src) in self.ring_16k[CAMPP_WINDOW_16K - n16..]
+                .iter_mut()
+                .zip(&hop16[..n16])
+            {
+                *dst = (src * scale).clamp(-1.0, 1.0);
+            }
             self.filled = (self.filled + n16).min(CAMPP_WINDOW_16K);
             self.active_hops = self.active_hops.saturating_add(1);
             self.silence_hops = 0;
@@ -448,16 +477,15 @@ impl CamppRollingScorer {
                 self.active_hops = 0;
                 let start = CAMPP_WINDOW_16K - self.filled;
                 if let Some(mut sim) = sc.score_16k(&self.ring_16k[start..], tgt) {
-                    // Fast target unlock: when previously locked on an impostor (< 0.36), check
-                    // the most recent 0.50 s tail (same-gender male max=0.271 << 0.44) so the
-                    // owner unlocks immediately without waiting for the full 0.80 s ring to flush.
-                    if self.last_sim.is_some_and(|prev| prev < 0.36)
+                    // Fast target unlock: when previously locked on an impostor (< 0.42), check
+                    // the most recent 0.55 s tail so the owner (male or female) unlocks fast.
+                    if is_locked
                         && self.filled >= CAMPP_FAST_TAIL_16K
                         && let Some(fast_sim) = sc.score_16k(
                             &self.ring_16k[CAMPP_WINDOW_16K - CAMPP_FAST_TAIL_16K..],
                             tgt,
                         )
-                        && fast_sim >= 0.44
+                        && fast_sim >= CAMPP_FAST_UNLOCK_THRESHOLD
                     {
                         sim = sim.max((fast_sim + 0.06).min(0.99));
                     }

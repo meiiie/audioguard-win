@@ -9,6 +9,7 @@ pub mod dfn3_conv;
 pub mod dfn3_core;
 pub mod dfn3_engine;
 pub mod kernels;
+pub mod micro_sed;
 pub mod onnx_pb;
 pub mod p47_engine;
 pub mod p47_heads;

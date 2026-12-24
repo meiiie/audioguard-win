@@ -33,8 +33,9 @@ use super::voice_lock::VoiceLock;
 use crate::domain::{ShieldMode, VoiceprintBlob};
 
 const SING_HOLD_HOPS: u8 = 35; // 350 ms phrase sustain across sung consonants/breaths
-const SUSTAIN_STREAK_MIN: u8 = 36; // 360 ms high-HNR vocal sustain (beyond spoken syllables)
-const HIGH_NOTE_STREAK_MIN: u8 = 18; // 180 ms high sung note (>=230 Hz) rescues soprano/belt trills
+const SUSTAIN_STREAK_MIN: u8 = 36; // 360 ms steady-pitch high-HNR vocal sustain (gender-agnostic)
+const HIGH_NOTE_STREAK_MIN: u8 = 18; // 180 ms supra-speech sung note (>=340 Hz) rescues soprano/belt
+const SUPRA_SPEECH_F0_HZ: f32 = 340.0; // Strictly above normal female & male spoken F0 (85..280 Hz)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveBranch {
@@ -54,6 +55,7 @@ pub struct P47Engine {
     sing_mix: f32,
     sing_hold: u8,
     sustain_streak: u8,
+    ema_f0_log2: f32,
     stock_warm: bool,
     priv_warm: bool,
     gate_cfg: P47DualGateConfig,
@@ -103,6 +105,7 @@ impl P47Engine {
             sing_mix: 0.0,
             sing_hold: 0,
             sustain_streak: 0,
+            ema_f0_log2: 0.0,
             stock_warm: false,
             priv_warm: false,
             gate_cfg,
@@ -127,6 +130,7 @@ impl P47Engine {
         self.sing_mix = 0.0;
         self.sing_hold = 0;
         self.sustain_streak = 0;
+        self.ema_f0_log2 = 0.0;
         self.stock_warm = false;
         self.priv_warm = false;
         self.gate_state.reset();
@@ -240,6 +244,7 @@ impl P47Engine {
             self.sing_mix = 0.0;
             self.sing_hold = 0;
             self.sustain_streak = 0;
+            self.ema_f0_log2 = 0.0;
         }
         self.last_branch = next;
         switched
@@ -262,7 +267,7 @@ impl P47Engine {
         let ca = run_guard
             && self
                 .cough_guard
-                .process_frame_ext(input, &mut sp, strict_gate)
+                .process_frame_with_raw(input, &raw_spec, &mut sp, strict_gate)
                 .1;
         let mut y = [0.0f32; HOP];
         self.fe.synthesize_stock(&mut sp, &mut y);
@@ -285,7 +290,7 @@ impl P47Engine {
         let ca = run_guard
             && self
                 .cough_guard
-                .process_frame_ext(input, &mut sp, strict_gate)
+                .process_frame_with_raw(input, &raw_spec, &mut sp, strict_gate)
                 .1;
         let mut y = [0.0f32; HOP];
         self.fe.synthesize_sing(&mut sp, &mut y);
@@ -324,24 +329,38 @@ impl P47Engine {
             && sst_now.locked_harmonics >= 3
             && sst_now.sst_coherence >= 0.48
             && sst_now.hnr >= 3.5;
-        if harmonic_sustain && sst_now.sst_coherence >= 0.62 && sst_now.hnr >= 6.8 {
+        let pitch_stable = if harmonic_sustain {
+            let f0_l2 = sst_now.f0_hz.log2();
+            let diff = (f0_l2 - self.ema_f0_log2).abs();
+            if self.sustain_streak == 0 || self.ema_f0_log2 <= 0.0 || diff > 0.35 {
+                self.ema_f0_log2 = f0_l2;
+                true
+            } else {
+                self.ema_f0_log2 += 0.12 * (f0_l2 - self.ema_f0_log2);
+                diff <= 0.16 // within ~1.9 semitones of held note or vibrato center
+            }
+        } else {
+            false
+        };
+        if harmonic_sustain && pitch_stable && sst_now.sst_coherence >= 0.62 && sst_now.hnr >= 6.8 {
             self.sustain_streak = self.sustain_streak.saturating_add(1).min(50);
         } else if harmonic_sustain
-            && sst_now.f0_hz >= 230.0
-            && sst_now.sst_coherence >= 0.54
-            && sst_now.hnr >= 5.0
+            && sst_now.f0_hz >= SUPRA_SPEECH_F0_HZ
+            && sst_now.sst_coherence >= 0.56
+            && sst_now.hnr >= 5.2
         {
             self.sustain_streak = self.sustain_streak.saturating_add(2).min(50);
         } else {
             self.sustain_streak = self.sustain_streak.saturating_sub(2);
         }
         let sustain_trigger = self.sustain_streak >= SUSTAIN_STREAK_MIN
-            || (sst_now.f0_hz >= 230.0 && self.sustain_streak >= HIGH_NOTE_STREAK_MIN * 2);
+            || (sst_now.f0_hz >= SUPRA_SPEECH_F0_HZ
+                && self.sustain_streak >= HIGH_NOTE_STREAK_MIN * 2);
         let strong_sing_sustain = sustain_trigger
             || (harmonic_sustain
-                && sst_now.f0_hz >= 230.0
-                && sst_now.sst_coherence >= 0.56
-                && sst_now.hnr >= 5.2);
+                && sst_now.f0_hz >= SUPRA_SPEECH_F0_HZ
+                && sst_now.sst_coherence >= 0.58
+                && sst_now.hnr >= 5.5);
 
         // Fast Path A: Sustained singing runs ONLY `priv_core` (~1.3 ms).
         // Refresh hold ONLY on genuine singing sustain so normal speech exits within 350 ms.
@@ -378,7 +397,7 @@ impl P47Engine {
             let ca = run_guard
                 && self
                     .cough_guard
-                    .process_frame_ext(input, &mut s_sp, strict_gate)
+                    .process_frame_with_raw(input, &raw_spec, &mut s_sp, strict_gate)
                     .1;
             let mut y = [0.0f32; HOP];
             self.fe.synthesize_stock(&mut s_sp, &mut y);
@@ -426,7 +445,7 @@ impl P47Engine {
         let ca = if run_guard {
             let (cg_gain, active) =
                 self.cough_guard
-                    .process_frame_ext(input, &mut s_sp, strict_gate);
+                    .process_frame_with_raw(input, &raw_spec, &mut s_sp, strict_gate);
             if cg_gain < 0.999 {
                 for c in &mut v_sp {
                     *c *= cg_gain;

@@ -87,8 +87,8 @@ fn voice_lock_row(m: &DeckModel, vi: bool) -> AudioSettingRow {
         }
     } else if m.settings.has_voiceprint {
         match (m.settings.has_campp, m.settings.has_campp_enrolled, vi) {
-            (true, true, true) => "CAM++ 192D · Tách cả cùng giới",
-            (true, true, false) => "CAM++ 192D · Same-gender safe",
+            (true, true, true) => "CAM++ 192D · Tách Nam/Nữ cùng giới",
+            (true, true, false) => "CAM++ 192D · Male & Female safe",
             (true, false, true) => "Bấm 'Học lại' để bật CAM++ 192D",
             (true, false, false) => "Click 'Re-enroll' for CAM++ 192D",
             (false, _, true) => "0-DLL · Dìm giọng lạ -32 dB",
