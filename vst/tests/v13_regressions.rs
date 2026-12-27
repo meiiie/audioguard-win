@@ -872,3 +872,45 @@ fn clean_speech_and_soprano_singing_not_chopped_by_strict_gate() {
         );
     }
 }
+
+#[test]
+fn campp_sidecar_survives_drop_and_reload_cleanly() {
+    use audio_core::tse::cosine_similarity;
+    use audioguard_vst::infra::campp_sidecar::CamppSidecar;
+
+    let root = Path::new("..");
+    if !CamppSidecar::is_available(root) {
+        return;
+    }
+    let vivos = root.join("assets").join("vivos");
+    let Some(sample_wav) = std::fs::read_dir(&vivos).ok().and_then(|rd| {
+        rd.filter_map(|e| e.ok().map(|x| x.path())).find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("VIVOSDEV01_") && n.ends_with(".wav"))
+        })
+    }) else {
+        return;
+    };
+    let Some(pcm16) = read_pcm16_wav_mono(&sample_wav) else {
+        return;
+    };
+
+    // Cycle 1: lazy-load -> extract -> drop (simulating turning Voice Lock off / tray release).
+    let sidecar_1 = CamppSidecar::try_load(root).expect("first CAM++ load");
+    let emb_1 = sidecar_1
+        .extract_16k(&pcm16)
+        .expect("first CAM++ embedding");
+    drop(sidecar_1);
+
+    // Cycle 2: reload in the same process -> extract -> must match Cycle 1 bit-closely without crash.
+    let sidecar_2 = CamppSidecar::try_load(root).expect("second CAM++ load after drop");
+    let emb_2 = sidecar_2
+        .extract_16k(&pcm16)
+        .expect("second CAM++ embedding");
+    let sim = cosine_similarity(&emb_1, &emb_2);
+    assert!(
+        sim > 0.9999,
+        "CAM++ reload after drop must produce identical embedding, got cosine={sim:.6}"
+    );
+}

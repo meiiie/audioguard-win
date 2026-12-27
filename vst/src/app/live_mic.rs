@@ -18,15 +18,15 @@ use super::audition::{
     AuditionTake, play_pcm_blocking, record_and_enroll_voice, record_audition_take,
     smooth_spectrum_step,
 };
+use super::model_residency::LazyModelStore;
 use crate::domain::{LiveControlState, MODEL_SLOT_STOCK, ShieldMode};
-use crate::dsp::{DenoiserBackend, HopOptions, SPECTRUM_BANDS, compute_37_bands, rms_db};
-use crate::infra::campp_sidecar::{CamppRollingScorer, CamppSidecar, load_campp_embedding};
+use crate::dsp::{HopOptions, SPECTRUM_BANDS, compute_37_bands, rms_db};
+use crate::infra::campp_sidecar::CamppSidecar;
 use crate::infra::eqapo::{query_default_mic_name, resolve_wavein_device_id};
 use crate::infra::ipc_store::read_voiceprint;
-use crate::infra::model_paths::{
-    discover_models_dir_for_slot, load_backend_for_slot, probe_model_inventory,
-};
+use crate::infra::model_paths::{discover_models_dir_for_slot, probe_model_inventory};
 use crate::infra::win_audio_io::WaveInSession;
+use crate::infra::win_window::trim_process_working_set;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnrollOutcome {
@@ -104,6 +104,7 @@ struct SharedState {
     stop: AtomicBool,
     want_capture: AtomicBool,
     sidecar_only: AtomicBool,
+    window_visible: AtomicBool,
     audition_cmd: AtomicU8,
     control: Mutex<LiveControlState>,
     mic_device: Mutex<String>,
@@ -134,16 +135,19 @@ impl LiveMicMonitor {
         let init_snap = LiveMicSnapshot {
             mic_name,
             has_engine: has_models,
+            active_slot: initial_control.model_slot,
             has_h4_models: inv.has_h4,
             has_p47_c1: inv.has_p47_c1,
             has_p47_b1: inv.has_p47_b1,
             has_voiceprint: has_vp,
+            has_campp: CamppSidecar::is_available(&app_dir),
             ..LiveMicSnapshot::default()
         };
         let shared = Arc::new(SharedState {
             stop: AtomicBool::new(false),
             want_capture: AtomicBool::new(false),
             sidecar_only: AtomicBool::new(false),
+            window_visible: AtomicBool::new(false),
             audition_cmd: AtomicU8::new(CMD_NONE),
             control: Mutex::new(initial_control),
             mic_device: Mutex::new(initial_mic),
@@ -167,7 +171,10 @@ impl LiveMicMonitor {
         }
     }
 
-    pub fn set_capture_mode(&self, active: bool, sidecar_only: bool) {
+    pub fn set_capture_mode(&self, active: bool, sidecar_only: bool, window_visible: bool) {
+        self.shared
+            .window_visible
+            .store(window_visible, Ordering::Relaxed);
         self.shared
             .sidecar_only
             .store(sidecar_only, Ordering::Relaxed);
@@ -245,59 +252,55 @@ impl Drop for LiveMicMonitor {
 }
 
 struct WorkerCtx {
-    app_dir: PathBuf,
-    ipc_dir: PathBuf,
-    engine: Option<DenoiserBackend>,
-    campp: Option<CamppSidecar>,
-    campp_target: Option<Vec<f32>>,
-    campp_scorer: CamppRollingScorer,
-    loaded_slot: u8,
-    loaded_vp_seq: u8,
+    models: LazyModelStore,
     session: Option<WaveInSession>,
     open_mic_name: String,
     saved_take: Option<AuditionTake>,
     smooth_bands: [f32; SPECTRUM_BANDS],
     smooth_red: f32,
     smooth_ms: f32,
-    last_probe: Instant,
 }
 
 impl WorkerCtx {
-    fn sync_engine_and_voiceprint(&mut self, shared: &SharedState) {
-        let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
-        let should_reload = (self.engine.is_none()
-            && self.last_probe.elapsed() >= Duration::from_secs(3))
-            || (self.engine.is_some() && ctrl.model_slot != self.loaded_slot);
-        if should_reload {
-            self.last_probe = Instant::now();
-            if let Some(mut new_eng) = load_backend_for_slot(ctrl.model_slot, Some(&self.app_dir)) {
-                let vp = read_voiceprint(&self.ipc_dir);
-                new_eng.set_voiceprint(vp);
-                self.loaded_slot = new_eng.slot();
-                self.engine = Some(new_eng);
-            }
-            let inv = probe_model_inventory(Some(&self.app_dir));
-            if let Ok(mut g) = shared.snap.lock() {
-                g.has_engine = self.engine.is_some();
-                g.active_slot = self.loaded_slot;
-                g.has_h4_models = inv.has_h4;
-                g.has_p47_c1 = inv.has_p47_c1;
-                g.has_p47_b1 = inv.has_p47_b1;
-                g.has_voiceprint = read_voiceprint(&self.ipc_dir).is_some();
-            }
+    fn run_enroll_cmd(&mut self, shared: &SharedState, want_mic: &str) {
+        let rec_ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
+        self.models.ensure_campp(&shared.snap);
+        let (res, campp_emb) = record_and_enroll_voice(
+            &self.models.ipc_dir,
+            want_mic,
+            rec_ctrl,
+            &shared.stop,
+            &shared.audition_cmd,
+            &shared.snap,
+            self.models.campp.as_ref(),
+            &mut self.smooth_bands,
+        );
+        if campp_emb.is_some() {
+            self.models.campp_target = campp_emb;
+            self.models.campp_scorer.reset();
         }
-        if ctrl.vp_seq != self.loaded_vp_seq {
-            self.loaded_vp_seq = ctrl.vp_seq;
-            let vp = read_voiceprint(&self.ipc_dir);
-            self.campp_target = load_campp_embedding(&self.ipc_dir);
-            self.campp_scorer.reset();
-            if let Some(eng) = self.engine.as_mut() {
-                eng.set_voiceprint(vp);
+        let outcome = match res {
+            Some(vp) => {
+                if let Some(eng) = self.models.engine.as_mut() {
+                    eng.set_voiceprint(Some(vp));
+                }
+                if let Ok(mut g) = shared.snap.lock() {
+                    g.has_voiceprint = true;
+                }
+                EnrollOutcome {
+                    ok: true,
+                    voiced_hops: vp.voiced_hops,
+                }
             }
-            if let Ok(mut g) = shared.snap.lock() {
-                g.has_voiceprint = vp.is_some();
-            }
+            None => EnrollOutcome {
+                ok: false,
+                voiced_hops: 0,
+            },
+        };
+        if let Ok(mut out) = shared.enroll_outcome.lock() {
+            *out = Some(outcome);
         }
+        self.publish_ready_or_idle(shared);
     }
 
     fn handle_audition_cmd(&mut self, shared: &SharedState, want_mic: &str, cmd: u8) -> bool {
@@ -310,58 +313,26 @@ impl WorkerCtx {
         }
         self.session = None;
         if cmd == CMD_ENROLL_VOICE {
-            let rec_ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
-            let (res, campp_emb) = record_and_enroll_voice(
-                &self.ipc_dir,
-                want_mic,
-                rec_ctrl,
-                &shared.stop,
-                &shared.audition_cmd,
-                &shared.snap,
-                self.campp.as_ref(),
-                &mut self.smooth_bands,
-            );
-            if campp_emb.is_some() {
-                self.campp_target = campp_emb;
-                self.campp_scorer.reset();
-            }
-            let outcome = match res {
-                Some(vp) => {
-                    if let Some(eng) = self.engine.as_mut() {
-                        eng.set_voiceprint(Some(vp));
-                    }
-                    if let Ok(mut g) = shared.snap.lock() {
-                        g.has_voiceprint = true;
-                    }
-                    EnrollOutcome {
-                        ok: true,
-                        voiced_hops: vp.voiced_hops,
-                    }
-                }
-                None => EnrollOutcome {
-                    ok: false,
-                    voiced_hops: 0,
-                },
-            };
-            if let Ok(mut out) = shared.enroll_outcome.lock() {
-                *out = Some(outcome);
-            }
-            self.publish_ready_or_idle(shared);
+            self.run_enroll_cmd(shared, want_mic);
             return true;
         }
         if cmd == CMD_RECORD {
             let rec_ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
+            self.models.ensure_engine(rec_ctrl, &shared.snap);
+            if rec_ctrl.voice_lock && self.models.campp_target.is_some() {
+                self.models.ensure_campp(&shared.snap);
+            }
             if let Some(take) = record_audition_take(
-                &self.ipc_dir,
+                &self.models.ipc_dir,
                 want_mic,
                 rec_ctrl,
                 &shared.stop,
                 &shared.audition_cmd,
                 &shared.snap,
-                &mut self.engine,
-                self.loaded_slot,
-                self.campp.as_ref(),
-                self.campp_target.as_deref(),
+                &mut self.models.engine,
+                self.models.loaded_slot,
+                self.models.campp.as_ref(),
+                self.models.campp_target.as_deref(),
                 &mut self.smooth_bands,
             ) {
                 self.saved_take = Some(take);
@@ -375,12 +346,16 @@ impl WorkerCtx {
             let is_clean = cmd == CMD_PLAY_CLEAN;
             if is_clean {
                 let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
+                self.models.ensure_engine(ctrl, &shared.snap);
+                if ctrl.voice_lock && self.models.campp_target.is_some() {
+                    self.models.ensure_campp(&shared.snap);
+                }
                 take.refresh_clean_if_stale(
-                    &mut self.engine,
+                    &mut self.models.engine,
                     ctrl,
-                    self.loaded_slot,
-                    self.campp.as_ref(),
-                    self.campp_target.as_deref(),
+                    self.models.loaded_slot,
+                    self.models.campp.as_ref(),
+                    self.models.campp_target.as_deref(),
                 );
             }
             let buf = if is_clean {
@@ -414,11 +389,11 @@ impl WorkerCtx {
 
     fn process_live_hop(&mut self, shared: &SharedState, fr: &Frame, sidecar_only: bool) {
         let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
-        let campp_sim = self.campp_scorer.push_hop_48k(
+        let campp_sim = self.models.campp_scorer.push_hop_48k(
             fr,
-            self.campp.as_ref(),
-            self.campp_target.as_deref(),
-            &self.ipc_dir,
+            self.models.campp.as_ref(),
+            self.models.campp_target.as_deref(),
+            &self.models.ipc_dir,
             ctrl,
         );
         if sidecar_only {
@@ -429,7 +404,7 @@ impl WorkerCtx {
             if ctrl.muted {
                 ([0.0f32; HOP], 0.0, false, false, false, 0.0)
             } else if ctrl.enabled
-                && let Some(ref mut eng) = self.engine
+                && let Some(ref mut eng) = self.models.engine
             {
                 let mode = ShieldMode::from_param(ctrl.mode_param());
                 let t0 = Instant::now();
@@ -481,7 +456,7 @@ impl WorkerCtx {
         );
         if let Ok(mut g) = shared.snap.lock() {
             g.mic_active = true;
-            g.active_slot = self.loaded_slot;
+            g.active_slot = self.models.loaded_slot;
             g.in_peak = in_pk;
             g.out_peak = out_pk;
             g.in_db = in_db;
@@ -498,48 +473,30 @@ impl WorkerCtx {
 
 fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf) {
     let init_ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
-    let mut engine = load_backend_for_slot(init_ctrl.model_slot, Some(&app_dir));
-    let init_vp = read_voiceprint(&ipc_dir);
-    if let Some(eng) = engine.as_mut() {
-        eng.set_voiceprint(init_vp);
-    }
-    let loaded_slot = engine
-        .as_ref()
-        .map_or(MODEL_SLOT_STOCK, DenoiserBackend::slot);
     let inv = probe_model_inventory(Some(&app_dir));
+    let has_disk = discover_models_dir_for_slot(MODEL_SLOT_STOCK, Some(&app_dir)).is_some();
     if let Ok(mut g) = shared.snap.lock() {
-        g.has_engine = engine.is_some();
-        g.active_slot = loaded_slot;
+        g.has_engine = has_disk;
+        g.active_slot = init_ctrl.model_slot;
         g.has_h4_models = inv.has_h4;
         g.has_p47_c1 = inv.has_p47_c1;
         g.has_p47_b1 = inv.has_p47_b1;
-        g.has_voiceprint = init_vp.is_some();
-    }
-    let campp = CamppSidecar::try_load(&app_dir);
-    let campp_target = load_campp_embedding(&ipc_dir);
-    if let Ok(mut g) = shared.snap.lock() {
-        g.has_campp = campp.is_some();
+        g.has_voiceprint = read_voiceprint(&ipc_dir).is_some();
+        g.has_campp = CamppSidecar::is_available(&app_dir);
     }
     let mut ctx = WorkerCtx {
-        app_dir,
-        ipc_dir,
-        engine,
-        campp,
-        campp_target,
-        campp_scorer: CamppRollingScorer::new(),
-        loaded_slot,
-        loaded_vp_seq: init_ctrl.vp_seq,
+        models: LazyModelStore::new(app_dir, ipc_dir, init_ctrl),
         session: None,
         open_mic_name: String::new(),
         saved_take: None,
         smooth_bands: [0.0; SPECTRUM_BANDS],
         smooth_red: 0.0,
         smooth_ms: 0.0,
-        last_probe: Instant::now(),
     };
 
     while !shared.stop.load(Ordering::Relaxed) {
-        ctx.sync_engine_and_voiceprint(&shared);
+        let ctrl = shared.control.lock().map(|g| *g).unwrap_or_default();
+        ctx.models.sync_voiceprint(ctrl, &shared.snap);
         let want_mic = shared
             .mic_device
             .lock()
@@ -552,7 +509,17 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
         if ctx.handle_audition_cmd(&shared, &want_mic, cmd) {
             continue;
         }
-        if !shared.want_capture.load(Ordering::Relaxed) {
+        let active = shared.want_capture.load(Ordering::Relaxed);
+        let sidecar_only = shared.sidecar_only.load(Ordering::Relaxed);
+        let visible = shared.window_visible.load(Ordering::Relaxed);
+        let release_take = ctx
+            .models
+            .apply(&shared.snap, ctrl, active, sidecar_only, visible);
+        if release_take && ctx.saved_take.take().is_some() {
+            ctx.publish_ready_or_idle(&shared);
+            trim_process_working_set();
+        }
+        if !active {
             if ctx.session.take().is_some() {
                 ctx.smooth_bands = [0.0; SPECTRUM_BANDS];
                 if let Ok(mut g) = shared.snap.lock() {
@@ -562,7 +529,6 @@ fn mic_worker_loop(shared: Arc<SharedState>, app_dir: PathBuf, ipc_dir: PathBuf)
             thread::sleep(Duration::from_millis(35));
             continue;
         }
-        let sidecar_only = shared.sidecar_only.load(Ordering::Relaxed);
         if ctx.session.is_none() {
             ctx.session = WaveInSession::open(resolve_wavein_device_id(&want_mic));
             ctx.open_mic_name = want_mic.clone();

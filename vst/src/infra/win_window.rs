@@ -36,6 +36,8 @@ use crate::ui::surface::Surface;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetUserDefaultUILanguage() -> u16;
+    fn GetCurrentProcess() -> isize;
+    fn SetProcessWorkingSetSize(hprocess: isize, min_ws: usize, max_ws: usize) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -72,6 +74,15 @@ pub fn wide(s: &str) -> Vec<u16> {
 
 pub fn refresh_shell_icons() {
     unsafe { SHChangeNotify(0x0800_0000, 0, ptr::null(), ptr::null()) };
+}
+
+/// Hint Windows memory manager to trim freed pages out of the process working set after
+/// releasing idle preview/sidecar models or hiding the UI to the system tray.
+pub fn trim_process_working_set() {
+    unsafe {
+        let h = GetCurrentProcess();
+        let _ = SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+    }
 }
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)]

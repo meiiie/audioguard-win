@@ -31,7 +31,7 @@ use super::win_dib::{FontCache, GdiTextSink, RetainedDib};
 use super::win_tray::TrayController;
 use super::win_window::{
     apply_dwm_window_chrome, detect_os_lang, detect_os_light_theme, probe_system_status,
-    update_layered_hud,
+    trim_process_working_set, update_layered_hud,
 };
 use crate::app::live_mic::LiveMicMonitor;
 use crate::app::setup_actions::SetupAction;
@@ -363,6 +363,10 @@ impl DeckShell {
 
     fn tick_audio_frame(&mut self, dt: f32) {
         let visible = !self.main_hwnd.is_null() && unsafe { IsWindowVisible(self.main_hwnd) != 0 };
+        if !visible && !self.dib.dc.is_null() {
+            self.dib.destroy();
+            trim_process_working_set();
+        }
         let telem = read_telemetry(&self.ipc_dir).filter(|t| is_telemetry_fresh(*t));
         let want_local = visible
             && !self.demo_live
@@ -377,7 +381,11 @@ impl DeckShell {
             && self.model.settings.has_campp
             && self.model.settings.has_campp_enrolled;
         if let Some(ref mic) = self.live_mic {
-            mic.set_capture_mode(want_local || want_sidecar, want_sidecar && !want_local);
+            mic.set_capture_mode(
+                want_local || want_sidecar,
+                want_sidecar && !want_local,
+                visible,
+            );
         }
         let (frame, mic_name) = sample_live_frame(
             dt,
