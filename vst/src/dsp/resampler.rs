@@ -80,6 +80,15 @@ impl RingFifo {
             self.push(0.0);
         }
     }
+
+    pub fn back_or(&self, fallback: f32) -> f32 {
+        if self.len == 0 {
+            fallback
+        } else {
+            let idx = (self.write + FIFO_CAP - 1) % FIFO_CAP;
+            self.buf[idx]
+        }
+    }
 }
 
 pub struct StreamResampler {

@@ -5,7 +5,7 @@ use std::ptr;
 use audio_core::{Frame, HOP};
 
 pub const SAMPLE_RATE: u32 = 48_000;
-const NUM_BUFS: usize = 4;
+const NUM_BUFS: usize = 16;
 const WAVE_FORMAT_PCM: u16 = 1;
 const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
 pub const WHDR_DONE: u32 = 0x0000_0001;

@@ -197,20 +197,24 @@ impl CoughGuard {
         if is_valley {
             self.was_valley = true;
         } else if self.was_valley && (onset_db >= 4.5 || m.flux_ratio >= 0.32) && m.db > -34.0 {
-            if m.flat >= 0.018 || m.best_r < 0.48 {
+            if m.flat >= 0.035 && m.best_r < 0.42 {
                 self.strict_burst_score = (self.strict_burst_score + 1.0).min(6.0);
             }
             self.was_valley = false;
         }
 
-        let is_breathy_snore = m.db > -41.0
-            && m.best_r < 0.36
-            && m.flat >= 0.032
-            && (m.chest_ratio >= 0.24 || m.mid_ratio >= 0.22);
-        let is_shrill_cry =
-            m.db > -36.0 && m.hi_r >= 0.48 && m.hi_r > m.best_r + 0.08 && m.mid_ratio >= 0.25;
+        let is_breathy_snore = self.voiced_ttl == 0
+            && m.db > -39.0
+            && m.best_r < 0.34
+            && m.flat >= 0.045
+            && (m.chest_ratio >= 0.25 || m.mid_ratio >= 0.24);
+        let is_shrill_cry = m.db > -34.0
+            && m.hi_r >= 0.50
+            && m.hi_r > m.best_r + 0.10
+            && m.mid_ratio >= 0.28
+            && m.flat >= 0.025;
         let is_staccato_laugh =
-            self.strict_burst_score >= 2.6 && m.db > -36.0 && (m.flat >= 0.018 || m.best_r < 0.50);
+            self.strict_burst_score >= 2.8 && m.db > -36.0 && m.flat >= 0.032 && m.best_r < 0.44;
 
         (
             is_breathy_snore || is_shrill_cry || is_staccato_laugh,
@@ -256,11 +260,15 @@ impl CoughGuard {
         } else {
             (0.0, 0.0, m.db)
         };
-        let sed_active = sed_db > -40.0;
-        let sed_imp_frame = sed_active && p_imp >= 0.60;
+        let sed_active = sed_db > -36.0;
+        let is_voiced_tonal = m.best_r >= 0.44 && m.flat < 0.036;
+        let sed_imp_frame = sed_active && p_imp >= 0.72 && !is_voiced_tonal && m.flat >= 0.035;
         let sed_str_frame = strict_gate
             && sed_active
-            && ((p_str >= 0.78 && !(m.best_r >= 0.55 && m.flat < 0.015)) || p_str >= 0.94);
+            && !is_voiced_tonal
+            && self.voiced_ttl == 0
+            && m.best_r < 0.40
+            && ((p_str >= 0.88 && m.flat >= 0.032) || (p_str >= 0.96 && m.best_r < 0.34));
         self.sed_imp_streak = if sed_imp_frame {
             self.sed_imp_streak.saturating_add(1).min(20)
         } else {
@@ -271,11 +279,22 @@ impl CoughGuard {
         } else {
             self.sed_str_streak.saturating_sub(1)
         };
-        let sed_imp_trigger =
-            (sed_active && p_imp >= 0.78) || (sed_imp_frame && self.sed_imp_streak >= 2);
-        let sed_str_trigger = (strict_gate && sed_active && p_str >= 0.95 && m.best_r < 0.52)
-            || (sed_str_frame && self.sed_str_streak >= 3);
-        let sed_clear = p_imp < 0.45 && (!strict_gate || p_str < 0.65);
+        let sed_imp_trigger = (sed_active
+            && !is_voiced_tonal
+            && p_imp >= 0.88
+            && m.flat >= 0.055
+            && self.voiced_ttl == 0)
+            || (sed_imp_frame
+                && self.sed_imp_streak >= if self.voiced_ttl > 0 { 4 } else { 2 }
+                && (self.voiced_ttl == 0 || (m.flat >= 0.065 && m.db > -24.0)));
+        let sed_str_trigger = (strict_gate
+            && sed_active
+            && self.voiced_ttl == 0
+            && p_str >= 0.96
+            && m.best_r < 0.34
+            && m.flat >= 0.035)
+            || (sed_str_frame && self.sed_str_streak >= 4);
+        let sed_clear = p_imp < 0.62 && (!strict_gate || p_str < 0.82);
         (sed_imp_trigger, sed_str_trigger, sed_clear)
     }
 
@@ -305,14 +324,12 @@ impl CoughGuard {
 
         // 2. Voiced speech/singing protection (high periodicity + tonal spectrum)
         let is_clean_voiced =
-            m.db > -44.0 && m.best_r >= 0.48 && m.flat < 0.018 && !is_shrill_cry && sed_clear;
+            m.db > -44.0 && m.best_r >= 0.46 && m.flat < 0.035 && !is_shrill_cry && sed_clear;
         if is_clean_voiced {
-            if self.cough_hold == 0 || (strict_gate && !strict_hit && !sed_str_trigger) {
-                self.voiced_ttl = if strict_gate { 18 } else { 20 };
-                self.aper_streak = 0;
-                if strict_gate && !strict_hit && !sed_str_trigger {
-                    self.cough_hold = 0;
-                }
+            self.voiced_ttl = if strict_gate { 22 } else { 24 };
+            self.aper_streak = 0;
+            if !strict_hit && !sed_imp_trigger && !sed_str_trigger {
+                self.cough_hold = 0;
             }
         } else if self.voiced_ttl > 0 {
             self.voiced_ttl -= 1;
@@ -371,7 +388,13 @@ impl CoughGuard {
         };
         let target = if self.cough_hold > 0 { floor } else { 1.0 };
         if target < self.gain {
-            self.gain = target;
+            // Fast impulse attack for claps/coughs, smooth ramp for strict non-speech to avoid clicks.
+            let atk = if std_hit || sed_imp_trigger {
+                0.08
+            } else {
+                0.35
+            };
+            self.gain = (self.gain * atk).max(target);
         } else {
             self.gain = (self.gain + 0.18).min(1.0);
         }

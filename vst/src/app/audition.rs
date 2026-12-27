@@ -224,7 +224,12 @@ pub fn record_audition_take(
         if pending != CMD_NONE {
             break;
         }
-        if let Some(fr) = cap.poll_hop() {
+        let mut drained = false;
+        while hops < AUDITION_MAX_HOPS && !stop.load(Ordering::Relaxed) {
+            let Some(fr) = cap.poll_hop() else {
+                break;
+            };
+            drained = true;
             for &s in &fr {
                 raw_pcm.push((s.clamp(-1.0, 1.0) * 32767.0).round() as i16);
             }
@@ -243,8 +248,9 @@ pub fn record_audition_take(
                     max_s,
                 };
             }
-        } else {
-            thread::sleep(Duration::from_millis(4));
+        }
+        if !drained {
+            thread::sleep(Duration::from_millis(3));
         }
     }
 
@@ -300,7 +306,12 @@ pub fn record_and_enroll_voice(
         if pending != CMD_NONE {
             break;
         }
-        if let Some(fr) = cap.poll_hop() {
+        let mut drained = false;
+        while hops < ENROLL_HOPS && !stop.load(Ordering::Relaxed) {
+            let Some(fr) = cap.poll_hop() else {
+                break;
+            };
+            drained = true;
             raw_f32.extend_from_slice(&fr);
             hops += 1;
             let (in_pk, in_db) = rms_db(&fr);
@@ -317,8 +328,9 @@ pub fn record_and_enroll_voice(
                     max_s,
                 };
             }
-        } else {
-            thread::sleep(Duration::from_millis(4));
+        }
+        if !drained {
+            thread::sleep(Duration::from_millis(3));
         }
     }
 
@@ -362,6 +374,14 @@ pub fn play_pcm_blocking(
         return;
     }
     let mut data = pcm_samples.to_vec();
+    // Apply a 5 ms (240-sample) cosine fade-in / fade-out to prevent speaker start/stop clicks.
+    let fade = 240usize.min(data.len() / 2);
+    for i in 0..fade {
+        let w = 0.5 * (1.0 - (std::f32::consts::PI * (i as f32 + 0.5) / fade as f32).cos());
+        data[i] = (f32::from(data[i]) * w).round() as i16;
+        let tail = data.len() - 1 - i;
+        data[tail] = (f32::from(data[tail]) * w).round() as i16;
+    }
     let mut hdr: WaveHdr = unsafe { std::mem::zeroed() };
     hdr.lp_data = data.as_mut_ptr().cast();
     hdr.dw_buffer_length = (data.len() * 2) as u32;

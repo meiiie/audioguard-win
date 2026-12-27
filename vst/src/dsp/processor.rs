@@ -32,6 +32,7 @@ pub struct VstProcessor {
     down_resampler: StreamResampler,
     seen_ch1_nonzero: bool,
     fifo_primed: bool,
+    last_out: f32,
     mute_gain: f32,
     filter_mix: f32,
     shared: Arc<ProcessorBridge>,
@@ -68,6 +69,7 @@ impl VstProcessor {
             down_resampler: StreamResampler::new(RATE as f64, RATE as f64),
             seen_ch1_nonzero: false,
             fifo_primed: false,
+            last_out: 0.0,
             mute_gain: if init_muted { 0.0 } else { 1.0 },
             filter_mix: if init_enabled { 1.0 } else { 0.0 },
             shared,
@@ -133,6 +135,7 @@ impl VstProcessor {
             .reset(RATE as f64, self.sample_rate as f64);
         self.seen_ch1_nonzero = false;
         self.fifo_primed = false;
+        self.last_out = 0.0;
         if let Some(eng) = &mut self.engine {
             eng.reset();
         }
@@ -447,10 +450,30 @@ impl VstProcessor {
         let in_pk = self.push_input_block(in_l, in_r, n, native_48k);
         self.drain_engine_hops(native_48k);
 
+        // Self-heal variable-block-size hosts (e.g., Equalizer APO / Intel SST sending 64/448/512
+        // after advertising 480) by padding `out_fifo` once with a smooth 32-sample tail so
+        // `in_fifo + out_fifo >= HOP` holds permanently with zero recurring silence underruns.
+        if self.out_fifo.len() < n {
+            let deficit = n - self.out_fifo.len();
+            let total_after = (self.in_fifo.len() + self.out_fifo.len()).saturating_sub(n);
+            let pad = HOP.saturating_sub(total_after).max(deficit);
+            let start_v = self.out_fifo.back_or(self.last_out);
+            let ramp = pad.min(32);
+            for k in 0..pad {
+                let s = if k < ramp {
+                    start_v * (1.0 - (k + 1) as f32 / ramp as f32)
+                } else {
+                    0.0
+                };
+                self.out_fifo.push(s);
+            }
+        }
+
         let mut out_pk = 0.0f32;
         for i in 0..n {
             self.mute_gain = step_towards(self.mute_gain, mute_target, XFER_STEP);
             let y = self.out_fifo.pop().unwrap_or(0.0) * self.mute_gain;
+            self.last_out = y;
             out_pk = out_pk.max(y.abs());
             write_stereo(out_l, out_r.as_deref_mut(), i, y, y, accumulate);
         }

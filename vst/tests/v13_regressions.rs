@@ -16,8 +16,12 @@ fn stock_ll_dir() -> Option<&'static Path> {
 }
 
 fn p47_c1_dir() -> Option<&'static Path> {
-    let p = Path::new("../runs/phase47/exported_p47_c1");
-    p.join("priv_enc.onnx").is_file().then_some(p)
+    [
+        Path::new("../runs/phase47/modal_out/s47c_c1_4701/stage1_P47_C1/onnx_ep24"),
+        Path::new("../runs/phase47/exported_p47_c1"),
+    ]
+    .into_iter()
+    .find(|p| p.join("priv_enc.onnx").is_file())
 }
 
 fn gen_clap_frames(n_hops: usize) -> Vec<Frame> {
@@ -41,17 +45,20 @@ fn gen_clap_frames(n_hops: usize) -> Vec<Frame> {
 
 fn gen_harmonic_song_frames(n_hops: usize, f0_hz: f32) -> Vec<Frame> {
     let mut frames = Vec::with_capacity(n_hops);
+    let mut phase = 0.0f64;
+    let dt = 1.0f64 / 48_000.0;
     for h in 0..n_hops {
-        let fr: Frame = std::array::from_fn(|i| {
-            let t = (h * HOP + i) as f32 / 48_000.0;
-            let vib = 1.0 + 0.012 * (std::f32::consts::TAU * 5.2 * t).sin();
-            let f = f0_hz * vib;
-            let mut s = 0.0f32;
+        let mut fr = [0.0f32; HOP];
+        for (i, dst) in fr.iter_mut().enumerate() {
+            let t = (h * HOP + i) as f64 * dt;
+            let vib = 1.0 + 0.012 * (std::f64::consts::TAU * 5.2 * t).sin();
+            phase += std::f64::consts::TAU * f64::from(f0_hz) * vib * dt;
+            let mut s = 0.0f64;
             for k in 1..=6u32 {
-                s += (0.28 / k as f32) * (std::f32::consts::TAU * f * k as f32 * t).sin();
+                s += (0.28 / f64::from(k)) * (phase * f64::from(k)).sin();
             }
-            s
-        });
+            *dst = s as f32;
+        }
         frames.push(fr);
     }
     frames
@@ -112,14 +119,24 @@ fn p47_universal_preserves_sustained_singing_without_dummy_router() {
     let (Some(ll), Some(p47_dir)) = (stock_ll_dir(), p47_c1_dir()) else {
         return;
     };
+    let sing_wav = Path::new(
+        "../runs/phase39/astra_forensic_pack/finebin_wavs/sing_clean_20_FineBin481_ungated.wav",
+    );
+    let Some(pcm) = read_pcm16_wav_mono(sing_wav) else {
+        return;
+    };
     let mut p47 = P47Engine::load(ll, p47_dir).expect("load P47Engine");
-    let song = gen_harmonic_song_frames(120, 330.0);
+    let song: Vec<Frame> = pcm
+        .chunks_exact(HOP)
+        .take(200)
+        .map(|ch| std::array::from_fn(|i| ch[i]))
+        .collect();
     let opts = HopOptions {
         mode: ShieldMode::Universal,
         mix: 1.0,
         att_lim_db: 100.0,
         cough_guard: true,
-        strict_gate: false,
+        strict_gate: true,
         voice_lock: false,
         ext_voice_sim: None,
     };
@@ -132,7 +149,7 @@ fn p47_universal_preserves_sustained_singing_without_dummy_router() {
     let delta_db = 10.0 * ((out_e + 1e-12) / (in_e + 1e-12)).log10();
     assert!(
         delta_db > -2.0,
-        "P47 Universal must preserve sustained singing cleanly (>-2 dB), got {delta_db:.2} dB"
+        "P47 Universal must preserve real sustained singing cleanly (>-2 dB), got {delta_db:.2} dB"
     );
 }
 
@@ -692,4 +709,166 @@ fn e2e_campp_rolling_scorer_drives_live_vst_processor_over_ipc() {
         cleared.ext_voice_sim_q8, 0,
         "Silence must clear ext_voice_sim_q8 back to 0"
     );
+}
+
+#[test]
+fn variable_block_sizes_after_480_init_never_underrun_after_heal() {
+    let Some(ll) = stock_ll_dir() else {
+        return;
+    };
+    use audioguard_vst::dsp::{
+        PARAM_ATTEN_LIM, PARAM_ENABLED, PARAM_MIX, PARAM_MODE, VstProcessor,
+    };
+
+    let mut proc = VstProcessor::with_models_dir(ll).expect("load VstProcessor");
+    proc.set_sample_rate(48_000.0);
+    proc.set_block_size(HOP);
+    proc.set_param(PARAM_ENABLED, 1.0);
+    proc.set_param(PARAM_MODE, 0.35);
+    proc.set_param(PARAM_MIX, 1.0);
+    proc.set_param(PARAM_ATTEN_LIM, 1.0);
+
+    // Synthesize 2.5 s of continuous speech-like voiced signal and feed Equalizer APO / Intel SST
+    // variable block sizes [480, 64, 448, 512, 32] after initially advertising block_size=480.
+    let total = 48_000 * 2 + 24_000;
+    let sig: Vec<f32> = (0..total)
+        .map(|i| {
+            let t = i as f32 / 48_000.0;
+            0.22 * (std::f32::consts::TAU * 195.0 * t).sin()
+                + 0.12 * (std::f32::consts::TAU * 390.0 * t).sin()
+                + 0.06 * (std::f32::consts::TAU * 780.0 * t).sin()
+        })
+        .collect();
+    let pattern = [480usize, 64, 448, 512, 32, 480, 64];
+    let mut out = vec![0.0f32; total];
+    let (mut pos, mut bi) = (0usize, 0usize);
+    while pos < total {
+        let bs = pattern[bi % pattern.len()].min(total - pos);
+        bi += 1;
+        let mut out_r = vec![0.0f32; bs];
+        proc.process_stereo(
+            &sig[pos..pos + bs],
+            Some(&sig[pos..pos + bs]),
+            &mut out[pos..pos + bs],
+            Some(&mut out_r),
+            false,
+        );
+        pos += bs;
+    }
+
+    // After the initial 2000-sample warmup + one-time self-heal, zero recurring silence drops may occur.
+    let mut zero_runs = 0usize;
+    let mut cur_run = 0usize;
+    for &y in &out[2_400..] {
+        assert!(
+            y.is_finite(),
+            "Non-finite output sample under variable blocks"
+        );
+        if y.abs() < 1e-7 {
+            cur_run += 1;
+            if cur_run == 8 {
+                zero_runs += 1;
+            }
+        } else {
+            cur_run = 0;
+        }
+    }
+    assert_eq!(
+        zero_runs, 0,
+        "Variable Equalizer APO block sizes must cause 0 recurring silence drops, got {zero_runs}"
+    );
+}
+
+#[test]
+fn clean_speech_and_soprano_singing_not_chopped_by_strict_gate() {
+    let Some(ll) = stock_ll_dir() else {
+        return;
+    };
+    let opts_speech = HopOptions {
+        mode: ShieldMode::Universal,
+        mix: 1.0,
+        att_lim_db: 100.0,
+        cough_guard: true,
+        strict_gate: true,
+        voice_lock: false,
+        ext_voice_sim: None,
+    };
+
+    // 1. Clean 48 kHz speech must not lose >1.5 dB under default cough_guard + strict_gate.
+    let sp_wav = Path::new("../runs/phase39/demo_wavs/dns50_0_c0_vanilla.wav");
+    if let Some(pcm) = read_pcm16_wav_mono(sp_wav) {
+        let mut dfn = Dfn3Engine::load(ll).expect("load Dfn3Engine");
+        let frames: Vec<Frame> = pcm
+            .chunks_exact(HOP)
+            .take(400)
+            .map(|c| std::array::from_fn(|i| c[i]))
+            .collect();
+        let out: Vec<Frame> = frames
+            .iter()
+            .map(|fr| dfn.process_hop_opts(fr, opts_speech).frame)
+            .collect();
+        let db = 10.0
+            * ((frame_energy(&out[15..]) + 1e-12) / (frame_energy(&frames[15..]) + 1e-12)).log10();
+        assert!(
+            db > -1.5,
+            "Clean 48 kHz speech must stay > -1.5 dB with strict_gate=true, got {db:.2} dB"
+        );
+    }
+
+    // 2. High soprano singing (520 Hz) in SingingV6 must not be muted as shrill baby cry.
+    let mut dfn_s = Dfn3Engine::load(ll).expect("load Dfn3Engine");
+    let soprano = gen_harmonic_song_frames(120, 520.0);
+    let opts_sing = HopOptions {
+        mode: ShieldMode::SingingV6,
+        ..opts_speech
+    };
+    let out_s: Vec<Frame> = soprano
+        .iter()
+        .map(|fr| dfn_s.process_hop_opts(fr, opts_sing).frame)
+        .collect();
+    let sing_db = 10.0
+        * ((frame_energy(&out_s[20..]) + 1e-12) / (frame_energy(&soprano[20..]) + 1e-12)).log10();
+    assert!(
+        sing_db > -2.5,
+        "Soprano 520 Hz singing in SingingV6 must not be chopped by strict_gate, got {sing_db:.2} dB"
+    );
+
+    // 3. Real clean singing WAV under P47_C1 SingingV6 with strict_gate=true must stay > -1.5 dB.
+    let sg_wav = Path::new(
+        "../runs/phase39/astra_forensic_pack/finebin_wavs/sing_clean_00_FineBin481_ungated.wav",
+    );
+    if let (Some(p47_dir), Some(pcm)) = (p47_c1_dir(), read_pcm16_wav_mono(sg_wav)) {
+        let mut p47 = P47Engine::load(ll, p47_dir).expect("load P47Engine");
+        let frames: Vec<Frame> = pcm
+            .chunks_exact(HOP)
+            .take(350)
+            .map(|c| std::array::from_fn(|i| c[i]))
+            .collect();
+        let out: Vec<Frame> = frames
+            .iter()
+            .map(|fr| p47.process_hop_opts(fr, opts_sing).frame)
+            .collect();
+        let db = 10.0
+            * ((frame_energy(&out[15..]) + 1e-12) / (frame_energy(&frames[15..]) + 1e-12)).log10();
+        assert!(
+            db > -1.5,
+            "P47_C1 SingingV6 must preserve real soprano singing > -1.5 dB with strict_gate=true, got {db:.2} dB"
+        );
+
+        // 4. Mid-note cold start (skipping first 50 hops = 0.5 s) must also stay rescued > -4.0 dB
+        // (regression catch: previously collapsed to -12.84 dB without erasure-gated SST safety net).
+        let mut p47_mid = P47Engine::load(ll, p47_dir).expect("load P47Engine mid-start");
+        let mid_frames = &frames[50..];
+        let out_mid: Vec<Frame> = mid_frames
+            .iter()
+            .map(|fr| p47_mid.process_hop_opts(fr, opts_sing).frame)
+            .collect();
+        let db_mid = 10.0
+            * ((frame_energy(&out_mid[15..]) + 1e-12) / (frame_energy(&mid_frames[15..]) + 1e-12))
+                .log10();
+        assert!(
+            db_mid > -4.0,
+            "P47_C1 SingingV6 mid-note cold start must stay > -4.0 dB, got {db_mid:.2} dB"
+        );
+    }
 }

@@ -307,6 +307,7 @@ impl CaptionOverlay {
                 }
                 SetLayeredWindowAttributes(hwnd, 0, 236, LWA_ALPHA);
                 hwnd_bg.store(hwnd as isize, Ordering::Release);
+                PostMessageW(hwnd, WM_OVERLAY_UPDATE, 0, 0);
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                     TranslateMessage(&msg);

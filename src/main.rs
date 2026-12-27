@@ -552,9 +552,19 @@ fn main() -> Result<()> {
             retry_mix,
         } => {
             let use_smart = !legacy_gate && !retry_mix;
-            let smart_gate = use_smart
-                .then(|| streaming_gate::StreamingCausalGate::load(root))
-                .transpose()?;
+            let smart_gate = if use_smart {
+                match streaming_gate::StreamingCausalGate::load(root) {
+                    Ok(g) => Some(g),
+                    Err(e) => {
+                        eprintln!(
+                            "Cảnh báo: không nạp được SmartGate ({e:#}); chuyển sang gõ trực tiếp."
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let engine = if matches!(provider, Provider::CohereNano) {
                 let bridge = cohere_bridge::CohereBridge::spawn(&lang, legacy_gate)?;
                 eprintln!(

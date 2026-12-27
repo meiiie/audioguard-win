@@ -2,9 +2,12 @@
 
 #![forbid(unsafe_code)]
 
+use std::fs::{self, File};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use super::model_paths::current_module_dir;
 use crate::domain::AppPrefs;
@@ -154,6 +157,10 @@ impl DictateManager {
             return Err("missing_bundle".into());
         };
         self.bundle_available = true;
+        let log_path = self.app_dir.join("dictate.log");
+        let stderr_cfg = File::create(&log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
         let mut cmd = Command::new(&bundle.exe);
         cmd.current_dir(&bundle.work_dir)
             .arg("dictate")
@@ -167,7 +174,7 @@ impl DictateManager {
             .arg(prefs.dictate_gesture.cli_arg())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr_cfg)
             .creation_flags(CREATE_NO_WINDOW);
         if !prefs.dictate_hud {
             cmd.arg("--no-hud");
@@ -178,9 +185,24 @@ impl DictateManager {
         if !prefs.mic_device.trim().is_empty() {
             cmd.arg("--input").arg(prefs.mic_device.trim());
         }
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", bundle.exe.display()))?;
+        // Briefly verify the dictation daemon did not immediately crash on startup.
+        for _ in 0..8 {
+            thread::sleep(Duration::from_millis(35));
+            if let Ok(Some(status)) = child.try_wait() {
+                let err_line = fs::read_to_string(&log_path)
+                    .ok()
+                    .and_then(|s| {
+                        s.lines()
+                            .find(|l| !l.trim().is_empty())
+                            .map(|l| l.trim().to_string())
+                    })
+                    .unwrap_or_else(|| format!("exit {status}"));
+                return Err(err_line);
+            }
+        }
         self.child = Some(child);
         Ok(())
     }
@@ -235,12 +257,18 @@ impl DictateManager {
                     DictateUiState::Stopped
                 },
                 false,
-                if vi {
-                    "Chưa tìm thấy gói Gõ giọng nói (audioguard.exe + assets/vi).".into()
+                if e == "missing_bundle" {
+                    if vi {
+                        "Chưa tìm thấy gói Gõ giọng nói (audioguard.exe + assets/vi).".into()
+                    } else {
+                        "Dictation bundle (audioguard.exe + assets/vi) not found.".into()
+                    }
+                } else if vi {
+                    format!("Không bật được Gõ F8: {e}")
                 } else {
-                    "Dictation bundle (audioguard.exe + assets/vi) not found.".into()
+                    format!("Failed to start F8 dictation: {e}")
                 },
-                7.0,
+                8.0,
             ),
         }
     }

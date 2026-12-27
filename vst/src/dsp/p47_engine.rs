@@ -190,7 +190,11 @@ impl P47Engine {
     fn ensure_stock_warm(&mut self) {
         if !self.stock_warm {
             self.stock.reset();
-            self.fe.stock_syn_mem.fill(0.0);
+            self.fe.stock_syn_mem = if self.priv_warm {
+                self.fe.sing_syn_mem
+            } else {
+                [0.0; HOP]
+            };
             self.stock_warm = true;
         }
     }
@@ -200,7 +204,11 @@ impl P47Engine {
             self.priv_core.reset();
             self.gate.reset();
             self.gate_state.reset();
-            self.fe.sing_syn_mem.fill(0.0);
+            self.fe.sing_syn_mem = if self.stock_warm {
+                self.fe.stock_syn_mem
+            } else {
+                [0.0; HOP]
+            };
             self.priv_warm = true;
         }
     }
@@ -286,6 +294,9 @@ impl P47Engine {
         self.ensure_priv_warm();
         let raw_spec = self.fe.history[DF_TAPS - 1];
         let mut sp = self.step_priv_spec(bands, feat_spec);
+        // Erasure-gated SST safety net: 100% inert when `priv_core` preserves singing
+        // (`erasure_ratio >= 0.72`), rescues soprano harmonics immediately on mid-note cold starts.
+        let _ = self.probe_sst_singing(input, &mut sp);
         blend_att_limit(&mut sp, &raw_spec, att_alpha);
         let ca = run_guard
             && self
@@ -381,15 +392,18 @@ impl P47Engine {
             );
         }
 
+        let allow_sst_route = pitch_stable || sst_now.f0_hz >= SUPRA_SPEECH_F0_HZ;
+
         // Fast Path B: Pure speech/noise runs ONLY `stock` (~1.3 ms).
         if self.sing_mix <= 0.001 {
             self.ensure_stock_warm();
             let raw_spec = self.fe.history[DF_TAPS - 1];
             let (s_g, s_w, _) = self.stock.step(bands, feat_spec);
             let mut s_sp = self.fe.build_filtered_spec(&s_g, &s_w);
-            if self.probe_sst_singing(input, &mut s_sp) >= 0.38 || sustain_trigger {
+            let sst_p = self.probe_sst_singing(input, &mut s_sp);
+            if (allow_sst_route && sst_p >= 0.38) || sustain_trigger {
                 self.sing_hold = SING_HOLD_HOPS;
-                self.sing_mix = (self.sing_mix + 0.34).min(1.0);
+                self.sing_mix = (self.sing_mix + 0.16).min(1.0);
             } else {
                 self.priv_warm = false;
             }
@@ -412,6 +426,7 @@ impl P47Engine {
             run_guard,
             strict_gate,
             strong_sing_sustain,
+            allow_sst_route,
         )
     }
 
@@ -425,6 +440,7 @@ impl P47Engine {
         run_guard: bool,
         strict_gate: bool,
         harmonic_sustain: bool,
+        allow_sst_route: bool,
     ) -> (Frame, bool) {
         let raw_spec = self.fe.history[DF_TAPS - 1];
         self.ensure_stock_warm();
@@ -432,9 +448,10 @@ impl P47Engine {
         let (s_g, s_w, _) = self.stock.step(bands, feat_spec);
         let mut v_sp = self.step_priv_spec(bands, feat_spec);
         let mut s_sp = self.fe.build_filtered_spec(&s_g, &s_w);
-        if self.probe_sst_singing(input, &mut s_sp) >= 0.38 || harmonic_sustain {
+        let sst_p = self.probe_sst_singing(input, &mut s_sp);
+        if (allow_sst_route && sst_p >= 0.38) || harmonic_sustain {
             self.sing_hold = SING_HOLD_HOPS;
-            self.sing_mix = (self.sing_mix + 0.34).min(1.0);
+            self.sing_mix = (self.sing_mix + 0.22).min(1.0);
         } else if self.sing_hold > 0 {
             self.sing_hold = self.sing_hold.saturating_sub(1);
         } else {
@@ -442,10 +459,11 @@ impl P47Engine {
         }
         blend_att_limit(&mut s_sp, &raw_spec, att_alpha);
         blend_att_limit(&mut v_sp, &raw_spec, att_alpha);
+        let eff_strict = strict_gate && self.sing_mix < 0.25;
         let ca = if run_guard {
-            let (cg_gain, active) =
-                self.cough_guard
-                    .process_frame_with_raw(input, &raw_spec, &mut s_sp, strict_gate);
+            let (cg_gain, active) = self
+                .cough_guard
+                .process_frame_with_raw(input, &raw_spec, &mut s_sp, eff_strict);
             if cg_gain < 0.999 {
                 for c in &mut v_sp {
                     *c *= cg_gain;
@@ -482,33 +500,21 @@ impl P47Engine {
             10.0f32.powf(-opts.att_lim_db.clamp(6.0, 100.0) / 20.0)
         };
         // `SingingV7` ("Hát sâu / Studio") bypasses transient gating for pure expressive singing.
+        // `SingingV6` ("Hát chuẩn") keeps cough/clap guard but disables strict cry/laugh gate so
+        // sustained high soprano notes are never muted.
         let allow_guard = opts.mode != ShieldMode::SingingV7;
-        let run_guard = allow_guard && (opts.cough_guard || opts.strict_gate) && mix_c > 0.01;
+        let eff_strict =
+            opts.strict_gate && !matches!(opts.mode, ShieldMode::SingingV6 | ShieldMode::SingingV7);
+        let run_guard = allow_guard && (opts.cough_guard || eff_strict) && mix_c > 0.01;
         let (mut out, cough_active) = match branch {
-            ActiveBranch::StockOnly => self.run_stock_branch(
-                input,
-                &bands,
-                &feat_spec,
-                att_alpha,
-                run_guard,
-                opts.strict_gate,
-            ),
-            ActiveBranch::SingOnly => self.run_sing_branch(
-                input,
-                &bands,
-                &feat_spec,
-                att_alpha,
-                run_guard,
-                opts.strict_gate,
-            ),
-            ActiveBranch::AutoDual | ActiveBranch::None => self.run_auto_dual_branch(
-                input,
-                &bands,
-                &feat_spec,
-                att_alpha,
-                run_guard,
-                opts.strict_gate,
-            ),
+            ActiveBranch::StockOnly => {
+                self.run_stock_branch(input, &bands, &feat_spec, att_alpha, run_guard, eff_strict)
+            }
+            ActiveBranch::SingOnly => {
+                self.run_sing_branch(input, &bands, &feat_spec, att_alpha, run_guard, false)
+            }
+            ActiveBranch::AutoDual | ActiveBranch::None => self
+                .run_auto_dual_branch(input, &bands, &feat_spec, att_alpha, run_guard, eff_strict),
         };
         if switched {
             let inv = std::f32::consts::PI / HOP as f32;
@@ -535,7 +541,7 @@ impl P47Engine {
             }
         }
         let suspend_vl = matches!(opts.mode, ShieldMode::SingingV6 | ShieldMode::SingingV7)
-            || self.sing_mix > 0.35;
+            || (self.sing_mix > 0.35 && self.sustain_streak >= HIGH_NOTE_STREAK_MIN);
         let voice_lock_active = self.voice_lock.process_hop(
             input,
             &raw_spec,

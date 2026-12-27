@@ -91,10 +91,16 @@ pub fn focused() -> usize {
         ..Default::default()
     };
     // SAFETY: thread zero means foreground, and info is writable.
-    if unsafe { GetGUIThreadInfo(0, &mut info) } == 0 || info.hwndFocus.is_null() {
-        return 0;
+    if unsafe { GetGUIThreadInfo(0, &mut info) } != 0 {
+        if !info.hwndFocus.is_null() {
+            return info.hwndFocus as usize;
+        }
+        if !info.hwndActive.is_null() {
+            return info.hwndActive as usize;
+        }
     }
-    info.hwndFocus as usize
+    // SAFETY: querying the foreground window handle requires no pointers.
+    unsafe { GetForegroundWindow() as usize }
 }
 
 fn keystrokes(text: &str) -> Vec<INPUT> {
@@ -279,7 +285,17 @@ pub fn dictate(
         let mut speech_since_partial = false;
         let mut live_caption = String::new();
         let mut last_hud_draw = Instant::now();
-        let mut hide_hud_at: Option<Instant> = None;
+        let mut hide_hud_at: Option<Instant> = if let Some(h) = &hud {
+            h.update(
+                HudTone::Committed,
+                "✓ Gõ F8 sẵn sàng · Bấm hoặc giữ F8 tại ô nhập chữ để nói",
+                "",
+                0.0,
+            );
+            Some(Instant::now() + Duration::from_millis(3500))
+        } else {
+            None
+        };
 
         while !tray.poll_exit() && !recorder.is_finished() {
             if let Some(deadline) = hide_hud_at

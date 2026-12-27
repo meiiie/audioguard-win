@@ -259,38 +259,7 @@ impl Dfn3Engine {
         }
 
         self.apply_shield(opts.mode, input, &raw_spec, &mut enhanced);
-
-        // Apply ambient attenuation limit (`Tự nhiên` 20 dB / `Nhẹ` 12 dB) BEFORE CoughGuard/StrictGate
-        // so impulsive claps, coughs, and laughter remain fully suppressed at every cut preset.
-        let att_alpha = if opts.att_lim_db >= 99.5 {
-            0.0
-        } else {
-            10.0f32.powf(-opts.att_lim_db.clamp(6.0, 100.0) / 20.0)
-        };
-        if att_alpha > 1e-6 {
-            let wet = 1.0 - att_alpha;
-            for (e, r) in enhanced.iter_mut().zip(&raw_spec) {
-                *e = C::new(wet * e.re + att_alpha * r.re, wet * e.im + att_alpha * r.im);
-            }
-        }
-
-        let cough_active = if (opts.cough_guard || opts.strict_gate) && mix_c > 0.01 {
-            self.cough_guard
-                .process_frame_with_raw(input, &raw_spec, &mut enhanced, opts.strict_gate)
-                .1
-        } else {
-            false
-        };
-
-        let bypass_dry = 1.0 - mix_c;
-        if bypass_dry > 1e-6 {
-            for (e, r) in enhanced.iter_mut().zip(&raw_spec) {
-                *e = C::new(
-                    mix_c * e.re + bypass_dry * r.re,
-                    mix_c * e.im + bypass_dry * r.im,
-                );
-            }
-        }
+        let cough_active = self.apply_att_and_guard(input, &raw_spec, &mut enhanced, opts, mix_c);
 
         enhanced[0].im = 0.0;
         enhanced[HOP].im = 0.0;
@@ -341,5 +310,46 @@ impl Dfn3Engine {
             limiter_active,
             voice_lock_active,
         }
+    }
+
+    fn apply_att_and_guard(
+        &mut self,
+        input: &Frame,
+        raw_spec: &[C; SPEC_BINS],
+        enhanced: &mut [C; SPEC_BINS],
+        opts: HopOptions,
+        mix_c: f32,
+    ) -> bool {
+        let att_alpha = if opts.att_lim_db >= 99.5 {
+            0.0
+        } else {
+            10.0f32.powf(-opts.att_lim_db.clamp(6.0, 100.0) / 20.0)
+        };
+        if att_alpha > 1e-6 {
+            let wet = 1.0 - att_alpha;
+            for (e, r) in enhanced.iter_mut().zip(raw_spec) {
+                *e = C::new(wet * e.re + att_alpha * r.re, wet * e.im + att_alpha * r.im);
+            }
+        }
+        let allow_guard = opts.mode != ShieldMode::SingingV7;
+        let eff_strict =
+            opts.strict_gate && !matches!(opts.mode, ShieldMode::SingingV6 | ShieldMode::SingingV7);
+        let cough_active = if allow_guard && (opts.cough_guard || eff_strict) && mix_c > 0.01 {
+            self.cough_guard
+                .process_frame_with_raw(input, raw_spec, enhanced, eff_strict)
+                .1
+        } else {
+            false
+        };
+        let bypass_dry = 1.0 - mix_c;
+        if bypass_dry > 1e-6 {
+            for (e, r) in enhanced.iter_mut().zip(raw_spec) {
+                *e = C::new(
+                    mix_c * e.re + bypass_dry * r.re,
+                    mix_c * e.im + bypass_dry * r.im,
+                );
+            }
+        }
+        cough_active
     }
 }

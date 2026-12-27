@@ -57,9 +57,26 @@ pub struct StreamingCausalGate {
     dfn3_hops: usize,
 }
 
+fn resolve_gate_filter(assets: &Path) -> (&Path, Profile) {
+    // Prefer full DFN3 (`assets/dfn3`) when present; fall back seamlessly to DFN3-LL
+    // (`assets/ll` or sibling `../ll`) so standalone end-user installs work out of the box.
+    if assets.join("dfn3").join("enc.onnx").is_file() {
+        (assets, Profile::Dfn3)
+    } else if assets.join("ll").join("enc.onnx").is_file() {
+        (assets, Profile::Ll)
+    } else if let Some(parent) = assets.parent()
+        && parent.join("ll").join("enc.onnx").is_file()
+    {
+        (parent, Profile::Ll)
+    } else {
+        (assets, Profile::Dfn3)
+    }
+}
+
 impl StreamingCausalGate {
     pub fn load(assets: &Path) -> Result<Self> {
-        let mut filter = Filter::load(assets, Profile::Dfn3)?;
+        let (filter_root, profile) = resolve_gate_filter(assets);
+        let mut filter = Filter::load(filter_root, profile)?;
         let delay_hops = filter.delay() / HOP;
         ensure!(delay_hops < 4, "Filter delay exceeds stack ring");
         // Warm up tract-pulse graphs once outside interactive latency.
@@ -354,4 +371,70 @@ pub fn decode_with_conformal_guard(
         verdict: None,
         blocked_hallucination: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn resolve_gate_filter_prefers_dfn3_and_falls_back_to_sibling_ll() {
+        let tmp = std::env::temp_dir().join(format!("ag_sg_resolve_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let assets = tmp.join("assets");
+        let sibling_ll = tmp.join("ll");
+        fs::create_dir_all(&assets).unwrap();
+        fs::create_dir_all(&sibling_ll).unwrap();
+        fs::write(sibling_ll.join("enc.onnx"), b"stub").unwrap();
+
+        let (root, prof) = resolve_gate_filter(&assets);
+        assert_eq!(root, tmp.as_path());
+        assert!(matches!(prof, Profile::Ll));
+
+        let nested_ll = assets.join("ll");
+        fs::create_dir_all(&nested_ll).unwrap();
+        fs::write(nested_ll.join("enc.onnx"), b"stub").unwrap();
+        let (root2, prof2) = resolve_gate_filter(&assets);
+        assert_eq!(root2, assets.as_path());
+        assert!(matches!(prof2, Profile::Ll));
+
+        let dfn3 = assets.join("dfn3");
+        fs::create_dir_all(&dfn3).unwrap();
+        fs::write(dfn3.join("enc.onnx"), b"stub").unwrap();
+        let (root3, prof3) = resolve_gate_filter(&assets);
+        assert_eq!(root3, assets.as_path());
+        assert!(matches!(prof3, Profile::Dfn3));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[ignore = "requires verified ONNX assets"]
+    fn load_falls_back_to_sibling_ll_without_dfn3_folder() {
+        let src_ll = Path::new("assets/ll");
+        let src_vad = Path::new("assets/stt/silero_vad.onnx");
+        if !src_ll.join("enc.onnx").is_file() || !src_vad.is_file() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("ag_sg_fallback_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let assets = tmp.join("assets");
+        let ll_dir = tmp.join("ll");
+        let stt_dir = assets.join("stt");
+        fs::create_dir_all(&ll_dir).unwrap();
+        fs::create_dir_all(&stt_dir).unwrap();
+        for f in ["enc.onnx", "erb_dec.onnx", "df_dec.onnx"] {
+            fs::copy(src_ll.join(f), ll_dir.join(f)).unwrap();
+        }
+        fs::copy(src_vad, stt_dir.join("silero_vad.onnx")).unwrap();
+
+        let gate = StreamingCausalGate::load(&assets);
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(
+            gate.is_ok(),
+            "StreamingCausalGate must fall back to sibling ../ll when assets/dfn3 is absent: {:?}",
+            gate.err()
+        );
+    }
 }

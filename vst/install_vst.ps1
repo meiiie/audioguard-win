@@ -58,8 +58,8 @@ $SherpaRtSha    = '895A0160132486804490370626028FC97EAC9C2FA3FCF6284B838EBBE4D15
 $CamppUrl       = "$SherpaBaseUrl/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 $CamppSha       = '53CAB20BA8F2EB2F6E2D89ECC18E88EF3222169B61B4419CBC13666744A4574B'
 $DictateUrl     = "$ReleaseBaseUrl/AudioGuard-Dictate-0.1.0-win-x64.zip"
-$DictateZipSha  = '0F2315460073E47FF89CAA2F50FCF52C1F45555184E3DCBDFF95D10D0D5DF86E'
-$DictateExeSha  = 'B78D0F5ABDB995A48972760B431837463193A16A898EA9B782C55B18C1DE7D92'
+$DictateZipSha  = '2EFFE37B220EA159A6FEAA1EAE52E2BE682BC06A472F64DD21FEB3B1D51FE06A'
+$DictateExeSha  = '070510AD1D11EB6257B0EB6E318A3555542DFC9E3A94FB689D94B3F2B836E85B'
 $ZipViUrl       = "$SherpaBaseUrl/asr-models/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09.tar.bz2"
 $ZipViSha       = 'DA8B637947091829D7EE9EDA23DA2A4EC7CAA399233A3F4E34EB719FB2EA6B9B'
 $ZipViHashes    = @{
@@ -351,16 +351,32 @@ function Install-FullStackPacks([string]$AppDir, [string]$BaseDir, [string]$BinD
         # Pack 5: Bai 18 Voice-to-Keyboard Dictation (audioguard.exe + Zipformer-Vi 30M int8 + Silero VAD)
         $dicExe = Join-Path $AppDir 'audioguard.exe'
         if (-not (Test-FileSha256 $dicExe $DictateExeSha)) {
-            try {
-                Set-InstallProgress 76 'Đang tải động cơ gõ giọng nói F8 Bài 18 (9 MB)...' 'Downloading Bai 18 F8 Dictation engine (9 MB)...'
-                $dz = Join-Path $dlDir 'AudioGuard-Dictate-0.1.0-win-x64.zip'
-                Get-VerifiedDownload $DictateUrl $dz $DictateZipSha
-                Expand-Archive -LiteralPath $dz -DestinationPath $AppDir -Force
-                Remove-Item -LiteralPath $dz -Force -ErrorAction SilentlyContinue
-                if (-not (Test-FileSha256 $dicExe $DictateExeSha)) { throw 'Extracted audioguard.exe failed SHA-256 verification.' }
-                Write-Host "[OK] Installed Bai 18 F8 Dictation engine -> $dicExe" -ForegroundColor Green
-            } catch {
-                Write-Warning "Optional Bai 18 dictate binary skipped: $($_.Exception.Message)"
+            $localDic = $null
+            foreach ($cand in @(
+                (Join-Path $BaseDir 'audioguard.exe'),
+                (Join-Path $BaseDir '..\dist\cpu\audioguard.exe'),
+                (Join-Path $BinDir '..\cpu\audioguard.exe')
+            )) {
+                if (Test-FileSha256 $cand $DictateExeSha) {
+                    $localDic = $cand
+                    break
+                }
+            }
+            if ($null -ne $localDic) {
+                Copy-Item -LiteralPath $localDic -Destination $dicExe -Force
+                Write-Host "[OK] Installed local Bai 18 F8 Dictation engine -> $dicExe" -ForegroundColor Green
+            } else {
+                try {
+                    Set-InstallProgress 76 'Đang tải động cơ gõ giọng nói F8 Bài 18 (9 MB)...' 'Downloading Bai 18 F8 Dictation engine (9 MB)...'
+                    $dz = Join-Path $dlDir 'AudioGuard-Dictate-0.1.0-win-x64.zip'
+                    Get-VerifiedDownload $DictateUrl $dz $DictateZipSha
+                    Expand-Archive -LiteralPath $dz -DestinationPath $AppDir -Force
+                    Remove-Item -LiteralPath $dz -Force -ErrorAction SilentlyContinue
+                    if (-not (Test-FileSha256 $dicExe $DictateExeSha)) { throw 'Extracted audioguard.exe failed SHA-256 verification.' }
+                    Write-Host "[OK] Installed Bai 18 F8 Dictation engine -> $dicExe" -ForegroundColor Green
+                } catch {
+                    Write-Warning "Optional Bai 18 dictate binary skipped: $($_.Exception.Message)"
+                }
             }
         }
 
@@ -478,10 +494,17 @@ foreach ($extra in 'install_vst.ps1', 'auto_eqapo_mic.ps1', 'Install-AudioGuard-
     if (Test-Path -LiteralPath $srcExtra) {
         $dstExtra = Join-Path $AppInstallDir $extra
         if (-not (Test-SamePath $srcExtra $dstExtra)) {
+            if (Test-Path -LiteralPath $dstExtra) {
+                try { attrib -R $dstExtra 2>$null | Out-Null } catch {}
+            }
             Copy-Item -LiteralPath $srcExtra -Destination $dstExtra -Force
         }
     }
 }
+# Ensure per-user AppInstallDir files remain writable for future non-elevated MSI upgrades
+try {
+    & icacls.exe $AppInstallDir /inheritance:e /Q 2>$null | Out-Null
+} catch {}
 # Link local Bai 18 Dictate engine (audioguard.exe + assets/vi) & optional H4 Beta weights if present on host
 foreach ($candRoot in @((Join-Path $SourceDir '..'), $SourceDir, (Join-Path $binDir '..\..'))) {
     try {
